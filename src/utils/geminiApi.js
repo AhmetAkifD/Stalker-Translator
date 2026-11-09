@@ -57,11 +57,12 @@ export async function checkTokenLimit(textsArray, apiKey, prompt, modelName = "g
 }
 
 // The exact prompt translateKeyed sends (also used to count its tokens beforehand).
-function buildKeyedPrompt(entries, prompt, glossary = []) {
+// `context` (optional): read-only text placed before the rows, e.g. the whole scene the rows belong to.
+function buildKeyedPrompt(entries, prompt, glossary = [], context = '') {
   const payload = {};
   for (const e of entries) payload[e.id] = e.text;
   const glossaryPrompt = buildGlossaryPrompt(glossary, entries.map((e) => e.text));
-  return prompt + glossaryPrompt +
+  return prompt + glossaryPrompt + (context ? "\n\n" + context : "") +
     "\n\nYou are given a JSON object. Each key is a row ID and each value is the text to translate. " +
     "Return a JSON object with exactly the same keys, each mapped to the translation of its own value. " +
     "Translate every key; never merge, split, skip or rename keys. Return raw JSON only, no markdown.\n\nObject to translate:\n" +
@@ -70,8 +71,8 @@ function buildKeyedPrompt(entries, prompt, glossary = []) {
 
 // Input tokens one translateKeyed request would use (countTokens does not use generation quota).
 // Falls back to a rough 4-characters-per-token estimate if counting fails; `estimated` says which.
-export async function countKeyedTokens(entries, apiKey, prompt, modelName = "gemini-3.7-flash", glossary = []) {
-  const fullPrompt = buildKeyedPrompt(entries, prompt, glossary);
+export async function countKeyedTokens(entries, apiKey, prompt, modelName = "gemini-3.7-flash", glossary = [], context = '') {
+  const fullPrompt = buildKeyedPrompt(entries, prompt, glossary, context);
   try {
     const model = new GoogleGenerativeAI(apiKey).getGenerativeModel({ model: modelName });
     const { totalTokens } = await model.countTokens(fullPrompt);
@@ -87,7 +88,7 @@ export async function countKeyedTokens(entries, apiKey, prompt, modelName = "gem
 // containing only the IDs that actually came back, so a skipped row stays missing instead of
 // shifting every following translation by one. The Map's `usage` property holds the token usage
 // reported by the API ({ promptTokenCount, candidatesTokenCount, totalTokenCount }) when available.
-export async function translateKeyed(entries, apiKey, prompt, modelName = "gemini-3.7-flash", glossary = [], signal) {
+export async function translateKeyed(entries, apiKey, prompt, modelName = "gemini-3.7-flash", glossary = [], signal, context = '') {
   if (!apiKey) throw new Error("API Key is missing");
 
   const genAI = new GoogleGenerativeAI(apiKey);
@@ -96,7 +97,7 @@ export async function translateKeyed(entries, apiKey, prompt, modelName = "gemin
     generationConfig: { responseMimeType: "application/json" },
   });
 
-  const fullPrompt = buildKeyedPrompt(entries, prompt, glossary);
+  const fullPrompt = buildKeyedPrompt(entries, prompt, glossary, context);
 
   let parsed;
   let usage = null;
