@@ -188,6 +188,71 @@ FORMATTING RULES (very important):
 - Keep every code in braces exactly as written, e.g. {901b} or {8023}{901d} (they are button icons).
 - Do not use the characters # | @ ~ [ ] ^ _ \` \\ = + * & < > { } in the translation.`;
 
+// ---- screen texts of the stages (Previous Operations, Mission Log, title / option / disc change screens) ----
+// These are plain strings in the stage scripts: '"' is the ASCII quote there and lines are separate strings.
+export function encodeStageText(text) {
+  const enc = encodeMgs1Text(text.replace(/\s*\n\s*/g, ' '));
+  const out = [];
+  for (let i = 0; i < enc.bytes.length; i++) {
+    if (enc.bytes[i] === 0x80 && enc.bytes[i + 1] === 0x22) { out.push(0x22); i++; } else out.push(enc.bytes[i]);
+  }
+  return { bytes: Uint8Array.from(out), replaced: enc.replaced, unknown: enc.unknown };
+}
+export const decodeStageText = (b) => decodeMgs1Text(b);
+
+const unknownNote = (translation) => {
+  const { unknown } = encodeMgs1Text(translation);
+  return unknown.size ? [`Oyunda kullanılamayan karakter: ${[...unknown].join(' ')}`] : [];
+};
+
+// Previous Operations: one row per paragraph; the patch wraps the lines and fills the 7-line pages itself.
+export function checkMgs1StoryParagraph(original, translation) {
+  if (!translation.trim()) return [];
+  const problems = [...unknownNote(translation)];
+  if (/\n/.test(translation.trim())) problems.push('Paragraf tek parça yazılmalı; satırlara oyun bölünürken kendiliğinden ayrılır');
+  return problems;
+}
+
+// Mission Log: one row per page. A line break starts a new line, an empty line leaves a blank line; long
+// lines are wrapped by the patch. A page holds 14 lines (7 in some pages); the installer reports overflows.
+export const STAGE_LINE_CHARS = 54;
+export const wrapEstimate = (text, width = STAGE_LINE_CHARS) => text.split('\n').reduce((n, seg) => {
+  const words = seg.trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return n + 1;
+  let lines = 1, len = 0;
+  for (const w of words) { if (len && len + 1 + w.length > width) { lines++; len = w.length; } else len += (len ? 1 : 0) + w.length; }
+  return n + lines;
+}, 0);
+export function checkMgs1LogPage(original, translation) {
+  if (!translation.trim()) return [];
+  const problems = [...unknownNote(translation)];
+  const en = wrapEstimate(original), tr = wrapEstimate(translation);
+  if (tr > Math.max(en, 12)) problems.push(`Yaklaşık ${tr} satır tutuyor (İngilizcesi ${en}): sayfa en fazla 14 satır (bazı sayfalar 7) gösterir, kurulum sığmayan sayfayı bildirir`);
+  return problems;
+}
+
+export function checkMgs1ScreenText(original, translation, max) {
+  if (!translation.trim()) return [];
+  const problems = [...unknownNote(translation)];
+  if (/\n/.test(translation.trim())) problems.push('Tek satır olmalı');
+  if (max) {
+    const len = encodeStageText(translation.trim()).bytes.length;
+    if (len > max) problems.push(`${len} karakter: bu yazı oyunun kodunda yerinde değiştirilir, en fazla ${max} karakter olabilir`);
+  }
+  return problems;
+}
+
+export const MGS1_STAGE_RULES = `
+
+FORMATTING RULES (very important):
+- These texts are shown on the game's menu screens (Previous Operations story pages, Mission Log of the save files, title / option / disc change screens).
+- Story paragraphs: write each paragraph as one continuous text without line breaks; the game breaks it into lines.
+- Mission Log pages: keep the paragraph layout of the English page: a line break where the English page starts a new paragraph, an empty line where it has an empty line. Keep the Turkish page about as long as the English one: a page holds at most 14 lines of about ${STAGE_LINE_CHARS} characters.
+- Short screen texts: one line, not much longer than the English text.
+- Keep every code in braces exactly as written.
+- Do not use the characters # | @ ~ [ ] ^ _ \` \\ = + * & < > { } in the translation.
+- Keep names and code names as they are: Solid Snake, Big Boss, Gray Fox, Outer Heaven, Zanzibar Land, FOX-HOUND, Metal Gear, Dr. Pettrovich, Dr. Marv, OILIX, Shadow Moses, DARPA, ArmsTech.`;
+
 const tokens = (t) => {
   const m = new Map();
   for (const x of t.match(/\{(?:[0-9a-f]{2})+\}/gi) || []) m.set(x.toLowerCase(), (m.get(x.toLowerCase()) || 0) + 1);

@@ -3,6 +3,8 @@
 //    at the end of the disc and its directory record is updated (the game finds files via the ISO directory)
 //  - radio codes in STAGE.DIR are re-pointed to the new call offsets
 //  - font.res in the "init" stage gets the Turkish letters (fits into the stage's free bytes)
+//  - stages with screen texts (Previous Operations, Mission Log, ...) are rebuilt: in place when M2 patches
+//    them, otherwise written after the new RADIO.DAT with STAGE.DIR's table pointing at the new copies
 // Every sector is changed in place; the original sectors are kept in <game>/turkce_yama/yedek/<disc>.bin.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -14,6 +16,7 @@ import { addTurkishGlyphs } from './font.js';
 import { readDiscSubtitles, buildDiscSubtitles, SUB_SOURCES } from './subtitles.js';
 import { readImage, scanRam, ramRows, translateRam, buildImage } from './ramtext.js';
 import { loadM2Patches, buttonCodeMap } from './m2.js';
+import { TEXT_STAGES, stageTable, applyM2, m2DirRanges, stageRows, buildStageTexts } from './stagetext.js';
 
 // M2's patch folder of each English version (see m2.js): the discs are the European ones.
 const M2_FOLDER = { en: '982', us: '981' };
@@ -165,9 +168,23 @@ function pristineEntry(p, img) {
   return readEntry(p, img);
 }
 
+// STAGE.DIR as the game reads it with M2's patches, but only the table, "init" (font) and the text stages
+// are read (the rest stays zero): the screen texts are offered from this copy.
+function textStageDir(p, id, d, f) {
+  const dir = Buffer.alloc(f.stage.size);
+  d.pristine.readFile(f.stage.lba, 2048).copy(dir, 0);
+  const table = stageTable(dir);
+  for (const s of table.filter((x) => x.name === 'init' || TEXT_STAGES.includes(x.name))) {
+    d.pristine.readFile(f.stage.lba + s.sector, (s.end - s.sector) * 2048).copy(dir, s.sector * 2048);
+  }
+  const m2Raw = loadM2Patches(p.windata, M2_DISC_FOLDER).disc[DISC_INDEX[id]] || [];
+  return applyM2(dir, f.stage.lba, m2Raw);
+}
+
 export function readSource(root) {
   const p = gamePaths(root);
   const out = { subtitleUnits: [], subtitleRows: [] };
+  const stageDirs = [];
   {
     const img = ramImages(p).find((x) => x.lang === 'en') || ramImages(p)[0];
     const m2 = loadM2Patches(p.windata, M2_FOLDER[img.lang]);
@@ -183,6 +200,7 @@ export function readSource(root) {
         out.rows = radioRows(calls).map(({ node, ...r }) => r); // eslint-disable-line no-unused-vars
         out.menuRows = menuRows(calls);
       }
+      stageDirs.push(textStageDir(p, id, d, f));
       for (const u of discSubtitles(p, id, d)) {
         const { rows, ...unit } = u;
         out.subtitleUnits.push({ ...unit, lines: rows.length, title: SUB_SOURCES[u.src].title });
@@ -190,6 +208,7 @@ export function readSource(root) {
       }
     } finally { d.close(); }
   }
+  out.stageRows = stageRows(stageDirs);
   return out;
 }
 
@@ -226,7 +245,7 @@ export function patchInitFont(stage) {
 }
 
 // Desired content of every sector the patch changes: Map(lba -> { data, sub? })
-function buildDisc(d, discId, translations) {
+function buildDisc(d, discId, translations, textStages = []) {
   const f = gameFiles(d.pristine);
   const radio = d.pristine.readFile(f.radio.lba, f.radio.size);
   const stage = d.pristine.readFile(f.stage.lba, f.stage.size);
@@ -276,16 +295,26 @@ function buildDisc(d, discId, translations) {
   const writes = new Map();
   const nSec = Math.ceil(built.radio.length / 2048), radioLba = f.dummy.lba;
   const dummySectors = Math.floor(f.dummy.size / 2048);
-  if (nSec + 2 > dummySectors) throw new Error('Yeni RADIO.DAT diskteki boş alana sığmıyor.');
+  const moved = textStages.filter((s) => !s.inPlace);
+  for (const s of textStages.filter((x) => x.inPlace)) s.data.copy(newStage, s.entry.sector * 2048);
+  const stageSectors = moved.reduce((n, s) => n + s.data.length / 2048, 0);
+  if (nSec + 2 + stageSectors > dummySectors) throw new Error('Yeni RADIO.DAT ve ekran yazıları diskteki boş alana sığmıyor.');
   for (let i = 0; i < nSec; i++) {
     const data = Buffer.alloc(2048); built.radio.copy(data, 0, i * 2048, Math.min(built.radio.length, (i + 1) * 2048));
     writes.set(radioLba + i, { data, sub: i === nSec - 1 ? 0x89 : 0x08 });
+  }
+  // rebuilt text stages follow RADIO.DAT; STAGE.DIR's table gets their position (in sectors from its start)
+  let next = radioLba + nSec;
+  for (const s of moved) {
+    for (let i = 0; i < s.data.length / 2048; i++) writes.set(next + i, { data: Buffer.from(s.data.subarray(i * 2048, (i + 1) * 2048)), sub: 0x08 });
+    newStage.writeUInt32LE(next - f.stage.lba, s.entry.tocAt);
+    next += s.data.length / 2048;
   }
   for (let s = 0; s < Math.ceil(stage.length / 2048); s++) {
     const want = newStage.subarray(s * 2048, (s + 1) * 2048);
     if (!want.equals(stage.subarray(s * 2048, (s + 1) * 2048))) { const data = Buffer.alloc(2048); want.copy(data); writes.set(f.stage.lba + s, { data }); }
   }
-  const newDummyLba = radioLba + nSec + 1;
+  const newDummyLba = next + 1;
   for (const [e, lba, size] of [[f.radio, radioLba, built.radio.length], [f.dummy, newDummyLba, f.dummy.size - (newDummyLba - f.dummy.lba) * 2048]]) {
     const w = writes.get(e.dirLba) || { data: Buffer.from(d.pristine.data(e.dirLba)) };
     setDirRecord(w.data, e.recOff, lba, size); writes.set(e.dirLba, w);
@@ -320,7 +349,7 @@ function sectorFor(d, lba, w) {
 
 const installedHashOf = (disc, lbas) => sha1(...[...lbas].sort((a, b) => a - b).map((l) => disc.rawCurrent(l)));
 
-export function install(root, translationList, { ramSpare = true } = {}) {
+export function install(root, translationList, { ramSpare = true, forceStages = [] } = {}) {
   const p = gamePaths(root);
   const translations = new Map(translationList.filter((t) => t && typeof t.id === 'string' && typeof t.text === 'string' && t.text.trim()).map((t) => [t.id, t]));
   if (!translations.size) throw new Error('Kaydedilmiş Türkçe satır yok.');
@@ -328,7 +357,17 @@ export function install(root, translationList, { ramSpare = true } = {}) {
   // Build everything first so that nothing is written when one disc fails.
   const opened = Object.keys(DISCS).map((id) => ({ id, d: openDisc(p, id, { writable: true }) }));
   try {
-    const plans = opened.map(({ id, d }) => ({ id, d, ...buildDisc(d, id, translations) }));
+    // screen texts: rows are shared by both discs, so both are built together first
+    const stagePlan = buildStageTexts(opened.map(({ id, d }) => {
+      const f = gameFiles(d.pristine);
+      const m2Raw = loadM2Patches(p.windata, M2_DISC_FOLDER).disc[DISC_INDEX[id]] || [];
+      const pristine = d.pristine.readFile(f.stage.lba, f.stage.size);
+      return { discId: id, dir: applyM2(pristine, f.stage.lba, m2Raw), pristine, m2Ranges: m2DirRanges(pristine.length, f.stage.lba, m2Raw) };
+    }), translations, { force: forceStages });
+    if (stagePlan.problems.length) {
+      throw new Error(`Bazı ekran yazıları oyundaki yere sığmıyor; bunları kısaltın. Hiçbir şey yazılmadı. ${stagePlan.problems.slice(0, 8).join(' ')}${stagePlan.problems.length > 8 ? ' ...' : ''}`);
+    }
+    const plans = opened.map(({ id, d }) => ({ id, d, ...buildDisc(d, id, translations, stagePlan.stages[id]) }));
     const tooLong = plans.flatMap((pl) => pl.tooLong);
     if (tooLong.length) {
       const label = (k) => { const [disc, src, idx] = k.split(':'); return `${DISCS[disc].title} · ${SUB_SOURCES[src].title} #${idx}`; };
@@ -375,10 +414,13 @@ export function install(root, translationList, { ramSpare = true } = {}) {
       tr.replaced.forEach((c) => { for (const r of Object.values(result)) if (!r.replaced.includes(c)) r.replaced.push(c); });
       tr.unknown.forEach((c) => { for (const r of Object.values(result)) if (!r.unknown.includes(c)) r.unknown.push(c); });
     }
+    stagePlan.replaced.forEach((c) => { for (const r of Object.values(result)) if (!r.replaced.includes(c)) r.replaced.push(c); });
+    stagePlan.unknown.forEach((c) => { for (const r of Object.values(result)) if (!r.unknown.includes(c)) r.unknown.push(c); });
+    info.screens = { rows: stagePlan.applied };
     info.installedAt = new Date().toISOString();
     info.psbHash = opened[0].d.loc.psbHash;
     fs.writeFileSync(p.info, JSON.stringify(info, null, 2), 'utf8');
-    return { discs: result, menu: { rows: menuRows } };
+    return { discs: result, menu: { rows: menuRows }, screens: { rows: stagePlan.applied } };
   } finally { opened.forEach(({ d }) => d.close()); }
 }
 

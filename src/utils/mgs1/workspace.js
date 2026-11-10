@@ -5,8 +5,9 @@
 // service (from its backup once patched). Rows with the same English text share one translation.
 import { getSource } from './gameApi';
 import {
-  MGS1_FORMAT_RULES, MGS1_SUBTITLE_RULES, MGS1_SAVE_RULES, MGS1_MENU_RULES,
+  MGS1_FORMAT_RULES, MGS1_SUBTITLE_RULES, MGS1_SAVE_RULES, MGS1_MENU_RULES, MGS1_STAGE_RULES,
   checkMgs1Formatting, checkMgs1Subtitle, checkMgs1SaveName, checkMgs1MenuName, checkMgs1MenuDesc, checkMgs1MenuFixed,
+  checkMgs1StoryParagraph, checkMgs1LogPage, checkMgs1ScreenText,
 } from './mgs1Text';
 
 export const TRANSLATION_FILE = 'metal_gear_solid_turkce.json';
@@ -31,24 +32,32 @@ export const formatFor = (file) => {
   if (file?.kind === 'ramName') return { formatRules: MGS1_MENU_RULES, check: checkMgs1MenuName };
   if (file?.kind === 'ramDesc') return { formatRules: MGS1_MENU_RULES, check: checkMgs1MenuDesc };
   if (file?.kind === 'ramUi') return { formatRules: MGS1_MENU_RULES, check: checkMgs1MenuFixed };
+  if (file?.kind === 'stageStory') return { formatRules: MGS1_STAGE_RULES, check: checkMgs1StoryParagraph };
+  if (file?.kind === 'stageLog') return { formatRules: MGS1_STAGE_RULES, check: checkMgs1LogPage };
+  if (file?.kind === 'stagePlace') return { formatRules: MGS1_SAVE_RULES, check: checkMgs1SaveName };
+  if (file?.kind === 'stageUi') return { formatRules: MGS1_STAGE_RULES, check: (o, t) => checkMgs1ScreenText(o, t, file.maxByText?.[o]) };
   return { formatRules: MGS1_SUBTITLE_RULES, check: checkMgs1Subtitle };
 };
 
 const RAM_FILE = { name: 'ramName', descTitle: 'ramDesc', descBody: 'ramDesc', ui: 'ramUi' };
+const STAGE_FILE = { story: 'stageStory', log: 'stageLog', place: 'stagePlace', ui: 'stageUi', fixed: 'stageUi' };
+const STORY_PARTS = { mg1: 'METAL GEAR', mg2: 'METAL GEAR 2' };
 
 export async function loadSources(gamePath) {
   const res = await getSource(gamePath);
   const codec = res.rows.filter((r) => r.translatable).map((r) => ({ ...r, src: 'codec' }));
   const menu = (res.menuRows || []).map((r) => ({ ...r, src: 'menu' }));
   const ram = (res.ramRows || []).map((r) => ({ ...r, src: 'ram', file: RAM_FILE[r.kind] }));
+  const stage = (res.stageRows || []).map((r) => ({ ...r, src: 'stage', file: STAGE_FILE[r.kind] }));
   const subs = res.subtitleRows.filter((r) => r.translatable);
-  return { calls: res.calls, units: res.subtitleUnits, rows: [...codec, ...menu, ...ram, ...subs] };
+  return { calls: res.calls, units: res.subtitleUnits, rows: [...codec, ...menu, ...ram, ...stage, ...subs] };
 }
 
 const groupOf = (src, disc) => `${src}:${disc}`;
 
 export function buildGroups(sources) {
   const groups = {};
+  if (sources.rows.some((r) => r.src === 'stage')) groups.stage = { title: 'Ana Menü ve Ekranlar', hint: 'Previous Operations, Load Game (Mission Log), başlık, seçenek ve disk değiştirme ekranları' };
   if (sources.rows.some((r) => r.src === 'ram')) groups.ram = { title: 'Menü · Eşyalar ve Silahlar', hint: 'Eşya/silah menüsündeki adlar, açıklamalar ve diğer menü yazıları' };
   if (sources.rows.some((r) => r.src === 'menu')) groups.menu = { title: 'Codec · Kayıt Ekranı', hint: "Mei Ling'le kayıt yaparken görünen yer adları ve seçenekler" };
   for (const f of [...new Set(sources.calls.map((c) => c.freq))].sort((a, b) => a - b)) {
@@ -78,6 +87,27 @@ export function buildFiles(sources) {
     ['ramDesc', 'Eşya ve silah açıklamaları', 'başlık + en fazla 3 satır, satır ~28 karakter'],
     ['ramUi', 'Diğer menü yazıları', 'yerinde değişir, İngilizcesinden uzun olamaz'],
   ];
+  const stageRows = sources.rows.filter((r) => r.src === 'stage');
+  for (const part of Object.keys(STORY_PARTS)) {
+    const n = stageRows.filter((r) => r.kind === 'story' && r.part === part).length;
+    if (n) {
+      files.push({
+        id: `stage:story:${part}`, kind: 'stageStory', part, group: 'stage', label: `Previous Operations · ${STORY_PARTS[part]}`,
+        subtitle: `Önceki oyunların hikâyesi · ${n} paragraf · kurulumda satırlara ve 7 satırlık sayfalara bölünür`,
+      });
+    }
+  }
+  const STAGE_FILES = [
+    ['stageLog', 'Mission Log (Load Game)', 'kayıt dosyalarının hikâye özetleri, sayfa başına en fazla 14 satır (bazıları 7)'],
+    ['stagePlace', 'Mission Log · kayıt yerleri', 'kayıt dosyalarındaki yer adları, en fazla ~13 karakter'],
+    ['stageUi', 'Ekran yazıları', 'başlık, seçenek, disk değiştirme ve rütbe ekranları'],
+  ];
+  for (const [kind, label, hint] of STAGE_FILES) {
+    const mine = stageRows.filter((r) => r.file === kind);
+    if (!mine.length) continue;
+    const maxByText = Object.fromEntries(mine.filter((r) => r.max).map((r) => [r.text, r.max]));
+    files.push({ id: `stage:${kind}`, kind, group: 'stage', label, maxByText, subtitle: `Ana menü ekranları · ${mine.length} satır · ${hint}` });
+  }
   for (const [kind, label, hint] of RAM_FILES) {
     const n = sources.rows.filter((r) => r.src === 'ram' && r.file === kind).length;
     if (n) files.push({ id: `ram:${kind}`, kind, group: 'ram', label, subtitle: `Oyun menüleri · ${n} satır · ${hint}` });
@@ -90,7 +120,7 @@ export function buildFiles(sources) {
     });
   }
   for (const r of sources.rows) {
-    if (r.src === 'menu' || r.src === 'ram') continue;
+    if (r.src === 'menu' || r.src === 'ram' || r.src === 'stage') continue;
     if (r.src === 'codec') {
       if (!codecByCall.has(r.call)) codecByCall.set(r.call, []);
       codecByCall.get(r.call).push(r);
@@ -137,7 +167,9 @@ const rowsOfFile = (rows, file) => {
   if (file.kind === 'codec') return rows.filter((r) => r.src === 'codec' && r.call === file.call);
   if (file.kind === 'menu') return rows.filter((r) => r.src === 'menu');
   if (file.kind.startsWith('ram')) return rows.filter((r) => r.src === 'ram' && r.file === file.kind);
-  return rows.filter((r) => r.src !== 'codec' && r.src !== 'menu' && r.src !== 'ram' && file.units.includes(r.unit));
+  if (file.kind === 'stageStory') return rows.filter((r) => r.src === 'stage' && r.kind === 'story' && r.part === file.part);
+  if (file.kind.startsWith('stage')) return rows.filter((r) => r.src === 'stage' && r.file === file.kind);
+  return rows.filter((r) => r.src !== 'codec' && r.src !== 'menu' && r.src !== 'ram' && r.src !== 'stage' && file.units.includes(r.unit));
 };
 
 async function readJson(dir, name) {
@@ -193,6 +225,14 @@ const rowKey = (r) => {
     if (r.kind === 'name') return `Ad ${+r.id.split(':')[2] + 1}`;
     return `Menü yazısı (en fazla ${r.max} karakter)`;
   }
+  if (r.src === 'stage') {
+    const n = +r.id.split(':').pop() + 1;
+    if (r.kind === 'story') return `Paragraf ${n}`;
+    if (r.kind === 'log') return `Sayfa ${n}`;
+    if (r.kind === 'place') return `Yer ${n}`;
+    if (r.kind === 'fixed') return `Kod içi yazı (en fazla ${r.max} karakter)`;
+    return `Ekran yazısı ${n}`;
+  }
   return `#${r.unit.split(':')[2]}:${r.index}`;
 };
 
@@ -200,6 +240,10 @@ const CONTEXT_MAX_CHARS = 60000;
 const MENU_CONTEXT = 'CONTEXT: The rows are texts of the item and weapon menus of METAL GEAR SOLID (Snake\'s equipment on the Shadow Moses mission). Names must be very short abbreviations; each description has a title row followed by its text row. Keep names, titles and descriptions consistent with each other.';
 const CONTEXT_INTRO = {
   ramName: MENU_CONTEXT, ramDesc: MENU_CONTEXT, ramUi: 'CONTEXT: The rows are short messages of the game\'s menus and memory card screens of METAL GEAR SOLID. Each must not be longer than its English text.',
+  stageStory: 'CONTEXT: The rows are the paragraphs, in order, of the "Previous Operations" story of METAL GEAR SOLID: the events of the earlier games (METAL GEAR: Outer Heaven, 1995; METAL GEAR 2: Zanzibar Land, 1999) told as one continuous narrative. Translate each paragraph as flowing prose; the game breaks the text into lines and pages itself.',
+  stageLog: 'CONTEXT: The rows are pages of the Mission Log of METAL GEAR SOLID: when loading a save file the player can read a summary of the story so far. Each page is a short narrative; many pages repeat earlier pages with small changes (later save points), so translate repeated sentences the same way. Keep the paragraph layout (line breaks and empty lines) of the English page.',
+  stagePlace: 'CONTEXT: The rows are the names of save locations shown in the Mission Log of the save files of METAL GEAR SOLID (rooms and areas of the Shadow Moses base). Keep them very short and consistent with each other.',
+  stageUi: 'CONTEXT: The rows are short texts of METAL GEAR SOLID menu screens: title screen, option screen, disc change messages, the rank screen at the end of the game and the Mission Log question. Keep each one short.',
   menu: 'CONTEXT: The rows are the codec save screen of METAL GEAR SOLID: names of the save locations (rooms and areas of the Shadow Moses nuclear weapons disposal facility, in the order the player reaches them) and the two answers of the "save?" question. Keep the names short and consistent with each other.',
   codec: 'CONTEXT: The rows come from one codec (radio) call: a continuous conversation in which Snake and one or more support team members talk to each other in turns. The speaker is not given; work it out from the content. A thought often continues over several consecutive rows.',
   demo: 'CONTEXT: The rows are the subtitles of one cutscene, shown one after another while the characters speak. Several characters talk to each other in turns; the speaker is not given, so work it out from the content. A sentence is often split over several consecutive rows. Translate each row so that it still matches what is said at that moment; when Turkish word order requires it, you may move parts of a sentence between consecutive rows of the same sentence, but every row must stay non-empty and about as long as its original.',
@@ -226,7 +270,7 @@ function buildContext(file, rowsById, items, chunk) {
     if (pos.has(it.id)) lines.push(`[r${pos.get(it.id)}] ${en}`);
     else lines.push(`      ${en}${it.translation?.trim() ? ` => already translated as ${JSON.stringify(it.translation)}` : ''}`);
   }
-  return `${CONTEXT_INTRO[file.kind]}\nThe whole ${{ codec: 'call', menu: 'list', ramName: 'list', ramDesc: 'list', ramUi: 'list' }[file.kind] || 'scene'} in order (rows marked [rN] are the ones to translate now; the others are for context only, do not return them):\n${lines.join('\n')}`;
+  return `${CONTEXT_INTRO[file.kind]}\nThe whole ${{ codec: 'call', menu: 'list', ramName: 'list', ramDesc: 'list', ramUi: 'list', stageStory: 'story', stageLog: 'list', stagePlace: 'list', stageUi: 'list' }[file.kind] || 'scene'} in order (rows marked [rN] are the ones to translate now; the others are for context only, do not return them):\n${lines.join('\n')}`;
 }
 
 // Editor adapter for one sidebar entry (see DarkMessiahEditor's `source` prop).

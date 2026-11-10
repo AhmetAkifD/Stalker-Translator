@@ -42,7 +42,7 @@ export default function Mgs1PatchManager({ hasWorkspace, collectPatch, progress,
     const replaced = [...new Set(discs.flatMap(([, r]) => r.replaced))];
     const unknown = [...new Set(discs.flatMap(([, r]) => r.unknown))];
     const skipped = discs.reduce((s, [, r]) => s + r.skipped, 0);
-    let text = `Yama kuruldu: ${discs.map(([id, r]) => `${status?.discTitles?.[id] || id}: ${r.rows} codec, ${r.subtitleRows} altyazı satırı`).join(' · ')}; menüler: ${res.menu?.rows || 0} satır.`;
+    let text = `Yama kuruldu: ${discs.map(([id, r]) => `${status?.discTitles?.[id] || id}: ${r.rows} codec, ${r.subtitleRows} altyazı satırı`).join(' · ')}; menüler: ${res.menu?.rows || 0} satır; ana menü ekranları: ${res.screens?.rows || 0} satır.`;
     if (replaced.length) text += ` Fontta olmayan harfler en yakın harfle yazıldı: ${replaced.join(' ')}.`;
     if (unknown.length) text += ` Oyunda kullanılamayan karakterler "?" oldu: ${unknown.join(' ')}.`;
     if (skipped) text += ` ${skipped} satırın İngilizcesi diskte farklı olduğu için atlandı.`;

@@ -15,7 +15,7 @@ function readArchiveFile(windata, idx, key) {
   try { const b = Buffer.alloc(l); fs.readSync(fd, b, 0, l, o); return decodeMdf(b, key); } finally { fs.closeSync(fd); }
 }
 
-// -> { ram: [{ start, end, file }], disc: { 0: [{ start, end }], 1: [...] }, files: Map(name -> Buffer) }
+// -> { ram: [{ start, end, file, data }], disc: { 0: [{ start, end, file, data }], 1: [...] }, files: Map(name -> Buffer) }
 export function loadM2Patches(windata, folder) {
   const idx = loadIndex(windata);
   const ck = idx.hash + folder;
@@ -26,18 +26,20 @@ export function loadM2Patches(windata, folder) {
   const files = new Map();
   const fileData = (name) => {
     if (files.has(name)) return files.get(name);
-    // the table names a file without its platform suffix; the variants have the same length
+    // the table names a file without its platform suffix; the variants have the same length.
+    // This is the Steam version: the plain file, else the _STEAM variant, else the first one.
     const prefix = `${folder}/patch/${name.replace(/\.bin$/, '')}`;
-    const k = Object.keys(idx.files).filter((x) => x === prefix + '.bin.m' || x.startsWith(prefix + '_')).sort()[0];
+    const all = Object.keys(idx.files).filter((x) => x === prefix + '.bin.m' || x.startsWith(prefix + '_')).sort();
+    const k = all.find((x) => x === prefix + '.bin.m') || all.find((x) => x === prefix + '_STEAM.bin.m') || all[0];
     const data = k ? readArchiveFile(windata, idx, k) : null;
     files.set(name, data);
     return data;
   };
   const out = { ram: [], disc: { 0: [], 1: [] }, files };
   for (const x of table) {
-    const len = x.data ? x.data.length : (fileData(x.file)?.length || 0);
-    if (!len) continue;
-    const r = { start: x.offset, end: x.offset + len, file: x.file || null };
+    const data = x.data ? Buffer.from(x.data) : fileData(x.file);
+    if (!data || !data.length) continue;
+    const r = { start: x.offset, end: x.offset + data.length, file: x.file || null, data };
     if (x.memory !== undefined) out.ram.push(r);
     else if (x.disc !== undefined) (out.disc[x.disc] = out.disc[x.disc] || []).push(r);
   }
