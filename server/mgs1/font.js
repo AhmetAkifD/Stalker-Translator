@@ -67,11 +67,59 @@ function turkishGlyphs(font) {
   };
 }
 
-// English font.res -> font.res with the Turkish letters in their ASCII slots.
+// Glyphs the game never draws in English text: '#' (command prefix, #N = line break), '|' (line break),
+// '{' '}' (furigana), '~' (Japanese overline) and '@' (Japanese command). Their bitmap bytes are reused.
+const UNDRAWN = ['#', '|', '{', '}', '~', '@'];
+
+// English font.res -> font.res with the Turkish letters in their ASCII slots, without changing its size or
+// moving anything (tested in game, 2026-11-10):
+//  - M2 overwrites two full-width glyphs of font.res at fixed offsets while the game runs (font_menu /
+//    font_view), so the full-width part must stay where it is (moving it froze the game at times);
+//  - glyph bitmaps placed after the full-width part also left the game on a black screen;
+// so the new bitmaps are packed into the bytes of the replaced glyphs and of the never-drawn glyphs.
 export function addTurkishGlyphs(buf) {
   const f = parseFont(buf);
   if (f.glyphs.length !== 96) throw new Error(`Beklenmeyen font: ${f.glyphs.length} karakter (İngilizce font 96 karakter olmalı).`);
   const tr = turkishGlyphs(f);
-  for (const [ch, slot] of Object.entries(TR_SLOTS)) f.glyphs[slot - 32] = tr[ch];
-  return buildFont(f);
+  const out = Buffer.from(buf);
+  const entryAt = (code) => 8 + (code - 32) * 4;
+  const glyphBytes = (w) => Math.ceil((w * 12 * 2) / 8);
+  const span = (code) => { const e = buf.readUInt32BE(entryAt(code)); return [e & 0xffffff, (e & 0xffffff) + glyphBytes((e >>> 24) & 0xf)]; };
+  // free byte ranges (relative to the table end): replaced glyphs + never-drawn glyphs, merged when adjacent
+  const codes = [...Object.values(TR_SLOTS), ...UNDRAWN.map((c) => c.charCodeAt(0))];
+  const ranges = codes.map(span).sort((a, b) => a[0] - b[0]);
+  const bins = [];
+  for (const r of ranges) { const last = bins[bins.length - 1]; if (last && last[1] >= r[0]) last[1] = Math.max(last[1], r[1]); else bins.push([...r]); }
+  // no other glyph may share these bytes
+  for (let c = 32; c < 128; c++) {
+    if (codes.includes(c)) continue;
+    const [s, e] = span(c);
+    if (bins.some(([a, b]) => s < b && a < e)) throw new Error('Font beklenen yapıda değil (paylaşılan glif verisi).');
+  }
+  const items = Object.entries(TR_SLOTS).map(([ch, slot]) => ({ ch, slot, g: tr[ch], bytes: encodePx(tr[ch].px) }))
+    .sort((a, b) => b.bytes.length - a.bytes.length);
+  // exact packing (small problem: 12 glyphs into a few ranges)
+  const room = bins.map(([s, e]) => e - s), cursor = bins.map(([s]) => s), place = [];
+  const pack = (i) => {
+    if (i === items.length) return true;
+    const tried = new Set();
+    for (let b = 0; b < room.length; b++) {
+      const need = items[i].bytes.length;
+      if (room[b] < need || tried.has(room[b])) continue;
+      tried.add(room[b]);
+      room[b] -= need; place[i] = b;
+      if (pack(i + 1)) return true;
+      room[b] += need;
+    }
+    return false;
+  };
+  if (!pack(0)) throw new Error('Türkçe harfler fonttaki boş yere sığmadı.');
+  for (const [s, e] of bins) out.fill(0, f.tableEnd + s, f.tableEnd + e);
+  items.forEach((it, i) => {
+    const off = cursor[place[i]];
+    cursor[place[i]] += it.bytes.length;
+    it.bytes.copy(out, f.tableEnd + off);
+    out.writeUInt32BE(((it.g.y & 0xf) << 28 | (it.g.w & 0xf) << 24 | off) >>> 0, entryAt(it.slot));
+  });
+  return out;
 }

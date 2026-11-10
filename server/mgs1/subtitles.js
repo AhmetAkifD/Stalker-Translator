@@ -105,15 +105,31 @@ function movieSubtitles(disc, file) {
 
 const textOf = (e) => decodeMgs1Text(e.text, { subtitle: true });
 
+// M2 patches some subtitles at fixed disc positions while reading (button names, "Memory card" wording).
+// Streams it touches keep their exact layout: they are neither translated nor shifted.
+// m2Raw: [{ start, end }] byte offsets in the raw disc image.
+function m2Locked(file, m2Raw) {
+  const offs = [];
+  const sectors = Math.ceil(file.size / 2048);
+  for (const r of m2Raw) {
+    const lba = Math.floor(r.start / 2352);
+    if (lba < file.lba || lba >= file.lba + sectors) continue;
+    offs.push((lba - file.lba) * 2048 + (r.start % 2352) - 24);
+  }
+  return (s) => offs.some((o) => o >= s.start && o < s.next);
+}
+
 // All subtitle units of one disc: [{ key, src, idx, room, rows: [{ index, text, entry }] }]
-export function readDiscSubtitles(disc, files, discId) {
+export function readDiscSubtitles(disc, files, discId, m2Raw = []) {
   const get = (name) => files.find((f) => f.path === name);
   const units = [];
   for (const src of ['demo', 'vox']) {
     const f = get(SUB_SOURCES[src].file);
     if (!f) continue;
     const buf = disc.readFile(f.lba, f.size);
+    const locked = m2Locked(f, m2Raw);
     for (const { s, si, blocks } of streamSubtitles(buf)) {
+      if (locked(s)) continue;
       const chunkRoom = Math.min(...blocks.map((b) => JIMAKU_MAX - b.c.size));
       const rows = blocks.flatMap((b) => b.j.entries).filter((e) => e.text.length).map((e, index) => ({ index, text: textOf(e), entry: e }));
       units.push({ key: `${discId}:${src}:${si}`, src, idx: si, room: Math.min(s.next - s.end, chunkRoom), rows });
@@ -132,7 +148,7 @@ export function readDiscSubtitles(disc, files, discId) {
 // ---- writing ----
 // translations: Map(id -> { en, text }), id = "<unit key>:<row index>".
 // Returns Map(lba -> { data }) of changed sectors, plus counters and the units that did not fit.
-export function buildDiscSubtitles(disc, files, discId, translations) {
+export function buildDiscSubtitles(disc, files, discId, translations, m2Raw = []) {
   const writes = new Map(), tooLong = [];
   let applied = 0, skipped = 0;
   const replaced = new Set(), unknown = new Set();
@@ -164,7 +180,9 @@ export function buildDiscSubtitles(disc, files, discId, translations) {
     const buf = disc.readFile(f.lba, f.size);
     const out = Buffer.from(buf);
     let any = false;
+    const locked = m2Locked(f, m2Raw);
     for (const { s, si, blocks } of streamSubtitles(buf)) {
+      if (locked(s)) continue;
       const unitKey = `${discId}:${src}:${si}`;
       const all = blocks.flatMap((b) => b.j.entries);
       if (!apply(unitKey, all)) continue;

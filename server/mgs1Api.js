@@ -58,7 +58,7 @@ export default function mgs1Api() {
       case '/source': return readSource(await requireGame(body));
       case '/install': {
         const root = await requireGame(body, { closed: true });
-        return { ok: true, discs: install(root, Array.isArray(body.rows) ? body.rows : []) };
+        return { ok: true, ...install(root, Array.isArray(body.rows) ? body.rows : []) };
       }
       case '/uninstall': return { ok: true, restored: uninstall(await requireGame(body, { closed: true })) };
       default: return undefined;

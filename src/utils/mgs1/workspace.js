@@ -4,7 +4,10 @@
 // "<disc>:<demo|vox|movie>:<stream>:<line>". The English text is read from the game by the local patch
 // service (from its backup once patched). Rows with the same English text share one translation.
 import { getSource } from './gameApi';
-import { MGS1_FORMAT_RULES, MGS1_SUBTITLE_RULES, checkMgs1Formatting, checkMgs1Subtitle } from './mgs1Text';
+import {
+  MGS1_FORMAT_RULES, MGS1_SUBTITLE_RULES, MGS1_SAVE_RULES, MGS1_MENU_RULES,
+  checkMgs1Formatting, checkMgs1Subtitle, checkMgs1SaveName, checkMgs1MenuName, checkMgs1MenuDesc, checkMgs1MenuFixed,
+} from './mgs1Text';
 
 export const TRANSLATION_FILE = 'metal_gear_solid_turkce.json';
 
@@ -22,21 +25,32 @@ const SUB_HINTS = {
 };
 const VOX_FILE_LINES = 40; // voiced dialogue streams are short; several are shown as one sidebar entry
 
-export const formatFor = (file) => (file?.kind === 'codec'
-  ? { formatRules: MGS1_FORMAT_RULES, check: checkMgs1Formatting }
-  : { formatRules: MGS1_SUBTITLE_RULES, check: checkMgs1Subtitle });
+export const formatFor = (file) => {
+  if (file?.kind === 'codec') return { formatRules: MGS1_FORMAT_RULES, check: checkMgs1Formatting };
+  if (file?.kind === 'menu') return { formatRules: MGS1_SAVE_RULES, check: checkMgs1SaveName };
+  if (file?.kind === 'ramName') return { formatRules: MGS1_MENU_RULES, check: checkMgs1MenuName };
+  if (file?.kind === 'ramDesc') return { formatRules: MGS1_MENU_RULES, check: checkMgs1MenuDesc };
+  if (file?.kind === 'ramUi') return { formatRules: MGS1_MENU_RULES, check: checkMgs1MenuFixed };
+  return { formatRules: MGS1_SUBTITLE_RULES, check: checkMgs1Subtitle };
+};
+
+const RAM_FILE = { name: 'ramName', descTitle: 'ramDesc', descBody: 'ramDesc', ui: 'ramUi' };
 
 export async function loadSources(gamePath) {
   const res = await getSource(gamePath);
   const codec = res.rows.filter((r) => r.translatable).map((r) => ({ ...r, src: 'codec' }));
+  const menu = (res.menuRows || []).map((r) => ({ ...r, src: 'menu' }));
+  const ram = (res.ramRows || []).map((r) => ({ ...r, src: 'ram', file: RAM_FILE[r.kind] }));
   const subs = res.subtitleRows.filter((r) => r.translatable);
-  return { calls: res.calls, units: res.subtitleUnits, rows: [...codec, ...subs] };
+  return { calls: res.calls, units: res.subtitleUnits, rows: [...codec, ...menu, ...ram, ...subs] };
 }
 
 const groupOf = (src, disc) => `${src}:${disc}`;
 
 export function buildGroups(sources) {
   const groups = {};
+  if (sources.rows.some((r) => r.src === 'ram')) groups.ram = { title: 'Menü · Eşyalar ve Silahlar', hint: 'Eşya/silah menüsündeki adlar, açıklamalar ve diğer menü yazıları' };
+  if (sources.rows.some((r) => r.src === 'menu')) groups.menu = { title: 'Codec · Kayıt Ekranı', hint: "Mei Ling'le kayıt yaparken görünen yer adları ve seçenekler" };
   for (const f of [...new Set(sources.calls.map((c) => c.freq))].sort((a, b) => a - b)) {
     groups[`f${f}`] = { title: `Codec ${freqLabel(f)}`, hint: `Frekans ${(f / 100).toFixed(2)} üzerindeki telsiz konuşmaları` };
   }
@@ -59,7 +73,24 @@ export function buildFiles(sources) {
   const files = [];
   const codecByCall = new Map();
   const subByUnit = new Map();
+  const RAM_FILES = [
+    ['ramName', 'Eşya ve silah adları', 'menüdeki kısa adlar, en fazla 8 karakter, Türkçe harfsiz'],
+    ['ramDesc', 'Eşya ve silah açıklamaları', 'başlık + en fazla 3 satır, satır ~28 karakter'],
+    ['ramUi', 'Diğer menü yazıları', 'yerinde değişir, İngilizcesinden uzun olamaz'],
+  ];
+  for (const [kind, label, hint] of RAM_FILES) {
+    const n = sources.rows.filter((r) => r.src === 'ram' && r.file === kind).length;
+    if (n) files.push({ id: `ram:${kind}`, kind, group: 'ram', label, subtitle: `Oyun menüleri · ${n} satır · ${hint}` });
+  }
+  const menuRows = sources.rows.filter((r) => r.src === 'menu');
+  if (menuRows.length) {
+    files.push({
+      id: 'menu:save', kind: 'menu', group: 'menu', label: 'Kayıt yerleri ve seçenekler',
+      subtitle: `Codec kayıt ekranı · ${menuRows.length} satır · yer adları en fazla ~13 karakter`,
+    });
+  }
   for (const r of sources.rows) {
+    if (r.src === 'menu' || r.src === 'ram') continue;
     if (r.src === 'codec') {
       if (!codecByCall.has(r.call)) codecByCall.set(r.call, []);
       codecByCall.get(r.call).push(r);
@@ -102,9 +133,12 @@ export function buildFiles(sources) {
   return files;
 }
 
-const rowsOfFile = (rows, file) => (file.kind === 'codec'
-  ? rows.filter((r) => r.src === 'codec' && r.call === file.call)
-  : rows.filter((r) => r.src !== 'codec' && file.units.includes(r.unit)));
+const rowsOfFile = (rows, file) => {
+  if (file.kind === 'codec') return rows.filter((r) => r.src === 'codec' && r.call === file.call);
+  if (file.kind === 'menu') return rows.filter((r) => r.src === 'menu');
+  if (file.kind.startsWith('ram')) return rows.filter((r) => r.src === 'ram' && r.file === file.kind);
+  return rows.filter((r) => r.src !== 'codec' && r.src !== 'menu' && r.src !== 'ram' && file.units.includes(r.unit));
+};
 
 async function readJson(dir, name) {
   try {
@@ -150,12 +184,23 @@ export async function writeTranslations(dir, updates) {
   await w.close();
 }
 
-const rowKey = (r) => (r.src === 'codec'
-  ? `${r.id}${r.kind === 'contact' ? ' · kişi listesi adı' : ''}`
-  : `#${r.unit.split(':')[2]}:${r.index}`);
+const rowKey = (r) => {
+  if (r.src === 'codec') return `${r.id}${r.kind === 'contact' ? ' · kişi listesi adı' : ''}`;
+  if (r.src === 'menu') return r.kind === 'save' ? `Kayıt yeri ${r.index + 1}` : `Seçenek ${r.index + 1}`;
+  if (r.src === 'ram') {
+    const m = /^menu:(?:fix)?desc:(\d+):(title|body)$/.exec(r.id);
+    if (m) return `${r.id.includes('fixdesc') ? 'Uyarı' : 'Açıklama'} ${+m[1] + 1} · ${m[2] === 'title' ? 'başlık' : 'metin'}`;
+    if (r.kind === 'name') return `Ad ${+r.id.split(':')[2] + 1}`;
+    return `Menü yazısı (en fazla ${r.max} karakter)`;
+  }
+  return `#${r.unit.split(':')[2]}:${r.index}`;
+};
 
 const CONTEXT_MAX_CHARS = 60000;
+const MENU_CONTEXT = 'CONTEXT: The rows are texts of the item and weapon menus of METAL GEAR SOLID (Snake\'s equipment on the Shadow Moses mission). Names must be very short abbreviations; each description has a title row followed by its text row. Keep names, titles and descriptions consistent with each other.';
 const CONTEXT_INTRO = {
+  ramName: MENU_CONTEXT, ramDesc: MENU_CONTEXT, ramUi: 'CONTEXT: The rows are short messages of the game\'s menus and memory card screens of METAL GEAR SOLID. Each must not be longer than its English text.',
+  menu: 'CONTEXT: The rows are the codec save screen of METAL GEAR SOLID: names of the save locations (rooms and areas of the Shadow Moses nuclear weapons disposal facility, in the order the player reaches them) and the two answers of the "save?" question. Keep the names short and consistent with each other.',
   codec: 'CONTEXT: The rows come from one codec (radio) call: a continuous conversation in which Snake and one or more support team members talk to each other in turns. The speaker is not given; work it out from the content. A thought often continues over several consecutive rows.',
   demo: 'CONTEXT: The rows are the subtitles of one cutscene, shown one after another while the characters speak. Several characters talk to each other in turns; the speaker is not given, so work it out from the content. A sentence is often split over several consecutive rows. Translate each row so that it still matches what is said at that moment; when Turkish word order requires it, you may move parts of a sentence between consecutive rows of the same sentence, but every row must stay non-empty and about as long as its original.',
   vox: 'CONTEXT: The rows are the subtitles of voiced in-game dialogue. They belong to several separate short conversations (marked below). In each conversation several characters talk to each other in turns; the speaker is not given, so work it out from the content. A sentence is often split over several consecutive rows. Translate each row so that it still matches what is said at that moment; when Turkish word order requires it, you may move parts of a sentence between consecutive rows of the same sentence, but every row must stay non-empty and about as long as its original.',
@@ -181,7 +226,7 @@ function buildContext(file, rowsById, items, chunk) {
     if (pos.has(it.id)) lines.push(`[r${pos.get(it.id)}] ${en}`);
     else lines.push(`      ${en}${it.translation?.trim() ? ` => already translated as ${JSON.stringify(it.translation)}` : ''}`);
   }
-  return `${CONTEXT_INTRO[file.kind]}\nThe whole ${file.kind === 'codec' ? 'call' : 'scene'} in order (rows marked [rN] are the ones to translate now; the others are for context only, do not return them):\n${lines.join('\n')}`;
+  return `${CONTEXT_INTRO[file.kind]}\nThe whole ${{ codec: 'call', menu: 'list', ramName: 'list', ramDesc: 'list', ramUi: 'list' }[file.kind] || 'scene'} in order (rows marked [rN] are the ones to translate now; the others are for context only, do not return them):\n${lines.join('\n')}`;
 }
 
 // Editor adapter for one sidebar entry (see DarkMessiahEditor's `source` prop).

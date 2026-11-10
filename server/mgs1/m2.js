@@ -1,0 +1,80 @@
+// M2's runtime patches (<lang folder>/config/title_patchdata.psb.m in the archive):
+//   { patchs: [{ memory: 0, offset, file | data } | { disc: 0|1, offset, file | data }] }
+// After boot the emulator writes these into RAM (offset = RAM offset) and into data read from the disc
+// (offset = byte offset in the raw 2352-byte disc image), e.g. item descriptions with the platform's
+// button names. Our patch must not put translated text where M2 writes, and must not move disc data M2
+// patches. Folder 982 = English (Europe) RAM image + the English discs, 981 = English (US) RAM image.
+import fs from 'node:fs';
+import { loadIndex, decodeMdf, parsePsb } from './archive.js';
+
+const cache = new Map();
+
+function readArchiveFile(windata, idx, key) {
+  const [o, l] = idx.files[key];
+  const fd = fs.openSync(windata + '/alldata.bin', 'r');
+  try { const b = Buffer.alloc(l); fs.readSync(fd, b, 0, l, o); return decodeMdf(b, key); } finally { fs.closeSync(fd); }
+}
+
+// -> { ram: [{ start, end, file }], disc: { 0: [{ start, end }], 1: [...] }, files: Map(name -> Buffer) }
+export function loadM2Patches(windata, folder) {
+  const idx = loadIndex(windata);
+  const ck = idx.hash + folder;
+  if (cache.has(ck)) return cache.get(ck);
+  const key = `${folder}/config/title_patchdata.psb.m`;
+  if (!idx.files[key]) { const empty = { ram: [], disc: { 0: [], 1: [] }, files: new Map() }; cache.set(ck, empty); return empty; }
+  const table = parsePsb(readArchiveFile(windata, idx, key)).patchs || [];
+  const files = new Map();
+  const fileData = (name) => {
+    if (files.has(name)) return files.get(name);
+    // the table names a file without its platform suffix; the variants have the same length
+    const prefix = `${folder}/patch/${name.replace(/\.bin$/, '')}`;
+    const k = Object.keys(idx.files).filter((x) => x === prefix + '.bin.m' || x.startsWith(prefix + '_')).sort()[0];
+    const data = k ? readArchiveFile(windata, idx, k) : null;
+    files.set(name, data);
+    return data;
+  };
+  const out = { ram: [], disc: { 0: [], 1: [] }, files };
+  for (const x of table) {
+    const len = x.data ? x.data.length : (fileData(x.file)?.length || 0);
+    if (!len) continue;
+    const r = { start: x.offset, end: x.offset + len, file: x.file || null };
+    if (x.memory !== undefined) out.ram.push(r);
+    else if (x.disc !== undefined) (out.disc[x.disc] = out.disc[x.disc] || []).push(r);
+  }
+  cache.set(ck, out);
+  return out;
+}
+
+// Button codes M2 uses instead of the PlayStation ones, learned from its copy of the item descriptions:
+// [[original bytes, M2 bytes], ...] (e.g. 90 1B -> 80 80, 80 23 90 1D -> 81 8C 80 00).
+export function buttonCodeMap(ram, m2) {
+  const p = m2.ram.find((r) => r.file === 'item_text_patch.bin');
+  const data = p && m2.files.get('item_text_patch.bin');
+  if (!data) return [];
+  const orig = ram.subarray(p.start, p.start + data.length);
+  const pairs = new Map();
+  for (let i = 0; i < data.length;) {
+    if (data[i] === orig[i]) { i++; continue; }
+    let j = i;
+    while (j < data.length && (data[j] !== orig[j] || data[j + 1] !== orig[j + 1])) j++;
+    // widen to whole 2-byte codes
+    const s = i % 2 === 1 && orig[i - 1] >= 0x80 ? i - 1 : i;
+    const a = orig.subarray(s, j).toString('hex'), b = data.subarray(s, j).toString('hex');
+    if (a.length === b.length) pairs.set(a, b);
+    i = j;
+  }
+  return [...pairs].sort((x, y) => y[0].length - x[0].length).map(([a, b]) => [Buffer.from(a, 'hex'), Buffer.from(b, 'hex')]);
+}
+
+export function applyCodeMap(bytes, map) {
+  if (!map.length) return bytes;
+  const out = [];
+  for (let i = 0; i < bytes.length;) {
+    const hit = map.find(([a]) => bytes.subarray(i, i + a.length).equals(a));
+    if (hit) { out.push(...hit[1]); i += hit[0].length; continue; }
+    // copy one character (2 bytes for codes >= 0x80)
+    const n = bytes[i] >= 0x80 ? 2 : 1;
+    out.push(...bytes.subarray(i, i + n)); i += n;
+  }
+  return Buffer.from(out);
+}

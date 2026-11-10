@@ -5,6 +5,7 @@ import DarkMessiahFileBrowser from '../../components/darkmessiah/DarkMessiahFile
 import DarkMessiahEditor from '../../components/darkmessiah/DarkMessiahEditor';
 import GamePathSection from '../../components/darkmessiah/GamePathSection';
 import Mgs1PatchManager from '../../components/mgs1/Mgs1PatchManager';
+import { MGS1_GLOSSARIES } from '../../utils/mgs1/glossaryTerms';
 import AutoTranslatePanel from '../../components/shared/AutoTranslatePanel';
 import GlossaryEditor from '../../components/GlossaryEditor';
 import AppHeader, { HeaderButton } from '../../components/shared/AppHeader';
@@ -16,7 +17,7 @@ import { useRememberedFolder } from '../../hooks/useRememberedFolder';
 import { useGamePath } from '../../utils/darkmessiah/useGamePath';
 import * as mgs1Api from '../../utils/mgs1/gameApi';
 import { loadSources, buildGroups, buildFiles, computeAllStats, createEditorSource, collectPatch, formatFor } from '../../utils/mgs1/workspace';
-import { initGlossarySystem, saveGlossary, deleteGlossary } from '../../utils/glossaryManager';
+import { initGlossarySystem, loadAllGlossaries, saveGlossary, deleteGlossary } from '../../utils/glossaryManager';
 
 const HANDLE_KEY = 'mgs1-workspace';
 const GAME_PATH_OPTIONS = { storageKey: 'mgs1GamePath', api: mgs1Api };
@@ -74,7 +75,14 @@ export default function MetalGearSolidTranslator() {
     setRootHandle(handle);
     setSelectedFile(null);
     setViewMode('patch');
-    const glossaries = await initGlossarySystem(handle, MGS1_GLOSSARY_SEED);
+    let isNew = true;
+    try { await (await handle.getDirectoryHandle('glossaries')).getFileHandle('Ana_Sozluk.json'); isNew = false; } catch { /* new folder */ }
+    let glossaries = await initGlossarySystem(handle, MGS1_GLOSSARY_SEED);
+    // a new working folder also gets the character / item / vehicle glossaries (translations left empty)
+    if (isNew) {
+      for (const [name, terms] of Object.entries(MGS1_GLOSSARIES)) if (!glossaries[name]) await saveGlossary(handle, name, terms);
+      glossaries = await loadAllGlossaries(handle);
+    }
     setGlossariesMap(glossaries);
     setActiveGlossaryName(glossaries['Ana_Sozluk'] ? 'Ana_Sozluk' : Object.keys(glossaries)[0] || '');
     return true;
@@ -159,9 +167,12 @@ export default function MetalGearSolidTranslator() {
     setGlossariesMap((prev) => ({ ...prev, [fromName]: newFrom, [toName]: newTo }));
   };
 
+  // Glossaries of the other Metal Gear games copied into this folder ("MG_...", "MG1_...", "MG2_...") are only
+  // there for "Sözlükten aktar"; they are not used when translating METAL GEAR SOLID.
   const flatGlossary = useMemo(() => {
     const byKey = new Map();
-    for (const term of Object.values(glossariesMap).flat()) {
+    const names = Object.keys(glossariesMap).filter((n) => !/^mg[12]?_/i.test(n));
+    for (const term of names.flatMap((n) => glossariesMap[n])) {
       const key = (term?.original || '').trim().toLowerCase();
       if (!key) continue;
       const prev = byKey.get(key);

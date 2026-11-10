@@ -42,7 +42,7 @@ export default function Mgs1PatchManager({ hasWorkspace, collectPatch, progress,
     const replaced = [...new Set(discs.flatMap(([, r]) => r.replaced))];
     const unknown = [...new Set(discs.flatMap(([, r]) => r.unknown))];
     const skipped = discs.reduce((s, [, r]) => s + r.skipped, 0);
-    let text = `Yama kuruldu: ${discs.map(([id, r]) => `${status?.discTitles?.[id] || id}: ${r.rows} codec, ${r.subtitleRows} altyazı satırı`).join(' · ')}.`;
+    let text = `Yama kuruldu: ${discs.map(([id, r]) => `${status?.discTitles?.[id] || id}: ${r.rows} codec, ${r.subtitleRows} altyazı satırı`).join(' · ')}; menüler: ${res.menu?.rows || 0} satır.`;
     if (replaced.length) text += ` Fontta olmayan harfler en yakın harfle yazıldı: ${replaced.join(' ')}.`;
     if (unknown.length) text += ` Oyunda kullanılamayan karakterler "?" oldu: ${unknown.join(' ')}.`;
     if (skipped) text += ` ${skipped} satırın İngilizcesi diskte farklı olduğu için atlandı.`;
@@ -98,7 +98,7 @@ export default function Mgs1PatchManager({ hasWorkspace, collectPatch, progress,
             </button>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-5">
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 mb-5">
             <div className="rounded-lg bg-gray-50 border border-gray-200 p-3">
               <div className="text-xs font-semibold text-gray-500 uppercase">Çeviri ilerlemesi</div>
               <div className="text-xl font-bold text-gray-800 mt-1">{pct}%</div>
@@ -117,6 +117,13 @@ export default function Mgs1PatchManager({ hasWorkspace, collectPatch, progress,
                 </div>
               );
             })}
+            <div className="rounded-lg bg-gray-50 border border-gray-200 p-3">
+              <div className="text-xs font-semibold text-gray-500 uppercase">Menüler</div>
+              <div className={`text-base font-bold mt-1 ${status?.menu?.installed ? 'text-green-700' : 'text-gray-500'}`}>
+                {!status ? '—' : status.menu?.installed ? 'Kurulu' : 'Kurulu değil'}
+              </div>
+              <div className="text-xs text-gray-500 mt-1">{status?.menu?.installed ? `${status.menu.rows} satır` : ''}</div>
+            </div>
           </div>
 
           {status?.running && (
@@ -163,7 +170,8 @@ export default function Mgs1PatchManager({ hasWorkspace, collectPatch, progress,
           <p>Metinler <span className="font-mono">windata\alldata.bin</span> içindeki İngilizce PS1 disklerinde durur: telsiz (codec) konuşmaları <span className="font-mono">RADIO.DAT</span>, ara sahne altyazıları <span className="font-mono">DEMO.DAT</span>, sesli diyalog altyazıları <span className="font-mono">VOX.DAT</span>, video altyazıları <span className="font-mono">ZMOVIE.STR</span> içinde. Yama iki diske de uygulanır; çevrilmemiş satırlar İngilizce kalır. Oyunu <b>İngilizce</b> sürümle oynayın.</p>
           <p>Codec metni İngilizceden uzun olabilir: yeni RADIO.DAT diskin sonundaki boş alana yazılır, oyunun çağrı adresleri güncellenir. Bir çağrının komut bloğu en fazla 64 KB olabilir (141.80 çağrılarından biri bu sınıra çok yakın).</p>
           <p>Altyazılar sahnenin kendi verisiyle birlikte durur. Bir sahnenin altyazısı, o sahnenin diskteki boş yeri kadar uzayabilir (sol listede her sahnenin "boş yer" bilgisi yazar). Sığmayan sahne olursa kurulum hiçbir şey yazmadan durur ve hangi sahnelerin kısaltılması gerektiğini söyler.</p>
-          <p>Oyunun İngilizce fontuna <b>ç ğ ı ö ş ü Ç Ğ İ Ö Ş Ü</b> harfleri eklenir. Bunlar için kullanılmayan <span className="font-mono">[ ] ^ _ ` \ &lt; &gt; = + * &amp;</span> karakterlerinin yeri kullanıldığından çeviride bu karakterler kullanılamaz.</p>
+          <p>Eşya ve silah menüleri, açıklamalar ve menü mesajları M2'nin oyunu başlattığı RAM görüntülerinde (<span className="font-mono">mgs_en_disc1</span>, <span className="font-mono">mgs_us_disc1</span>) durur; yama ikisine de uygulanır. Bu dosyalar orijinal boyutlarında yeniden sıkıştırılır; orijinalleri yedeklenir.</p>
+          <p>Oyunun İngilizce fontuna <b>ç ğ ı ö ş ü Ç Ğ İ Ö Ş Ü</b> harfleri eklenir. Bunlar için oyunun (neredeyse) hiç kullanmadığı <span className="font-mono">[ ] ^ \ = + &amp; &lt; &gt; _ ` *</span> karakterlerinin yeri kullanıldığından çeviride bu karakterler kullanılamaz.</p>
           <p>Telsiz kutusu en fazla <b>4 satır</b>, altyazılar en fazla <b>2 satır</b> ve satır başına yaklaşık <b>40 karakter</b> gösterir; daha uzun satırları oyun kendisi bölüp kaydırır.</p>
           <p>Değiştirilen disk sektörlerinin orijinalleri <span className="font-mono">turkce_yama\yedek</span> klasörüne kaydedilir; "Yamayı Kaldır" bunları geri yazar. Altyazı uzayınca sahnenin geri kalanı da kaydığı için, bütün altyazılar çevrildiğinde bu yedek birkaç yüz MB olabilir.</p>
         </section>

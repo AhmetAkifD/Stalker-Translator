@@ -52,6 +52,19 @@ function parseItem(b, o) {
       parts.push({ t: 'text', kind: code === 0x01 ? 'talk' : 'contact', bytes: b.subarray(bs + head, z) });
       raw(z, end); p = end; break;
     }
+    case 0x05: case 0x07: { // MEMSAVE: GCL value + save location names | PROMPT: answer choices
+      // both are GCL strings (07 len text\0); MEMSAVE names come in pairs: on-screen (80 xx per char), SJIS
+      let q = code === 0x05 ? gclValue(b, bs) : bs;
+      raw(bs, q);
+      let n = 0;
+      while (q < end && b[q] === 0x07) {
+        const len = b[q + 1];
+        if (b[q + 1 + len] !== 0x00) throw new Error(`RADIO.DAT: GCL metni sonu tutmuyor @${q.toString(16)}`);
+        parts.push({ t: 'gstr', kind: code === 0x07 ? 'prompt' : (n % 2 ? 'saveSjis' : 'save'), index: code === 0x07 ? n : n >> 1, bytes: b.subarray(q + 2, q + 1 + len) });
+        q += 2 + len; n++;
+      }
+      raw(q, end); p = end; break;
+    }
     case 0x02: { // VOICE: u32 vox, block
       raw(bs, bs + 4);
       const r = parseBlock(b, bs + 4); parts.push(r.node); p = r.end; break;
@@ -112,6 +125,11 @@ export function parseRadio(b) {
 function ser(node, out) {
   if (Buffer.isBuffer(node)) { out.push(node); return node.length; }
   if (node.t === 'text') { out.push(node.bytes); return node.bytes.length; }
+  if (node.t === 'gstr') {
+    if (node.bytes.length > 254) throw new Error('GCL metni çok uzun');
+    out.push(Buffer.from([0x07, node.bytes.length + 1]), node.bytes, Buffer.from([0]));
+    return node.bytes.length + 3;
+  }
   const inner = [];
   let n = 0;
   for (const c of node.t === 'block' ? node.items : node.parts) n += ser(c, inner);
@@ -129,9 +147,16 @@ function ser(node, out) {
 export function buildCall(call) { const out = [call.hdr]; ser(call.block, out); return Buffer.concat(out); }
 
 export function* texts(node) {
-  if (Buffer.isBuffer(node)) return;
+  if (Buffer.isBuffer(node) || node.t === 'gstr') return;
   if (node.t === 'text') { yield node; return; }
   for (const c of node.items || node.parts) yield* texts(c);
+}
+
+// Save location names (MEMSAVE) and answer choices (PROMPT) of the codec save screen.
+export function* menuStrings(node) {
+  if (Buffer.isBuffer(node) || node.t === 'text') return;
+  if (node.t === 'gstr') { yield node; return; }
+  for (const c of node.items || node.parts) yield* menuStrings(c);
 }
 
 export const spanOf = (start, len) => ((start + len - 1) >> 11) - (start >> 11) + 1;

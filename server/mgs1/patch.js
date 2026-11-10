@@ -9,10 +9,30 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { loadIndex } from './archive.js';
 import { Disc, fixSector, setDirRecord } from './disc.js';
-import { parseRadio, texts, rebuildRadio, findRadioRefs } from './radio.js';
+import { parseRadio, texts, menuStrings, rebuildRadio, findRadioRefs } from './radio.js';
 import { addTurkishGlyphs } from './font.js';
 import { readDiscSubtitles, buildDiscSubtitles, SUB_SOURCES } from './subtitles.js';
-import { decodeMgs1Text, encodeMgs1Text, isTranslatableMgs1 } from '../../src/utils/mgs1/mgs1Text.js';
+import { readImage, scanRam, ramRows, translateRam, buildImage } from './ramtext.js';
+import { loadM2Patches, buttonCodeMap } from './m2.js';
+
+// M2's patch folder of each English version (see m2.js): the discs are the European ones.
+const M2_FOLDER = { en: '982', us: '981' };
+const M2_DISC_FOLDER = '982';
+const DISC_INDEX = { disc1: 0, disc2: 1 };
+import { decodeMgs1Text, encodeMgs1Text, isTranslatableMgs1, decodeMgs1SaveName, encodeMgs1SaveName } from '../../src/utils/mgs1/mgs1Text.js';
+
+// Codec save screen strings, the same in every save call: [{ id: "save:N" | "prompt:N", kind, index, text }]
+function menuRows(calls) {
+  const seen = new Map();
+  for (const c of calls) {
+    for (const m of menuStrings(c.block)) {
+      if (m.kind === 'saveSjis') continue;
+      const id = `${m.kind}:${m.index}`;
+      if (!seen.has(id)) seen.set(id, { id, kind: m.kind, index: m.index, text: m.kind === 'save' ? decodeMgs1SaveName(m.bytes) : decodeMgs1Text(m.bytes) });
+    }
+  }
+  return [...seen.values()];
+}
 
 export const DISCS = {
   disc1: { title: 'Disk 1', key: 'system/roms/MGS_EN_DISC1-washed.BIN' },
@@ -61,7 +81,7 @@ function openDisc(p, discId, { writable = false } = {}) {
   const backup = readBackup(p, discId, loc);
   const current = new Disc(p.bin, loc.base, loc.size, { writable });
   const pristine = new Disc(p.bin, loc.base, loc.size, { overlay: backup });
-  return { loc, backup, current, pristine, close: () => { current.close(); pristine.close(); } };
+  return { loc, backup, current, pristine, windata: p.windata, close: () => { current.close(); pristine.close(); } };
 }
 
 function gameFiles(disc) {
@@ -101,7 +121,8 @@ function discSubtitles(p, id, d) {
   const key = [p.bin, id, st.size, st.mtimeMs, bst].join('|');
   if (!subtitleCache.has(key)) {
     for (const k of subtitleCache.keys()) if (k.startsWith(p.bin + '|' + id + '|')) subtitleCache.delete(k);
-    const units = readDiscSubtitles(d.pristine, d.pristine.list(), id).map((u) => ({
+    const m2Raw = loadM2Patches(p.windata, M2_DISC_FOLDER).disc[DISC_INDEX[id]] || [];
+    const units = readDiscSubtitles(d.pristine, d.pristine.list(), id, m2Raw).map((u) => ({
       key: u.key, src: u.src, disc: id, idx: u.idx, room: u.room,
       rows: u.rows.map((r) => ({ id: `${u.key}:${r.index}`, unit: u.key, src: u.src, disc: id, index: r.index, text: r.text, translatable: isTranslatableMgs1(r.text) })),
     }));
@@ -110,9 +131,48 @@ function discSubtitles(p, id, d) {
   return subtitleCache.get(key);
 }
 
+// ---- menu texts: M2's RAM images of the English versions (Europe "en" and US "us") ----
+const RAM_IMAGE = /^system\/roms\/mgs_(en|us)_disc1-[^/]*\.lz4a$/;
+const ramBackup = (p, key) => path.join(p.patchDir, 'yedek', path.basename(key) + '.orig');
+
+function ramImages(p) {
+  const idx = loadIndex(p.windata);
+  const keys = Object.keys(idx.files).filter((k) => RAM_IMAGE.test(k)).sort();
+  if (!keys.length) throw new Error('Arşivde oyunun RAM görüntüsü bulunamadı.');
+  return keys.map((key) => ({ key, lang: RAM_IMAGE.exec(key)[1], offset: idx.files[key][0], length: idx.files[key][1] }));
+}
+function readEntry(p, img) {
+  const fd = fs.openSync(p.bin, 'r');
+  try { const b = Buffer.alloc(img.length); fs.readSync(fd, b, 0, img.length, img.offset); return b; } finally { fs.closeSync(fd); }
+}
+function writeEntry(p, img, data) {
+  if (data.length !== img.length) throw new Error('İç hata: RAM görüntüsünün boyutu değişti.');
+  const fd = fs.openSync(p.bin, 'r+');
+  try {
+    fs.writeSync(fd, data, 0, data.length, img.offset);
+    const chk = Buffer.alloc(data.length); fs.readSync(fd, chk, 0, data.length, img.offset);
+    if (!chk.equals(data)) throw new Error('RAM görüntüsü yazılamadı.');
+  } finally { fs.closeSync(fd); }
+}
+// The untouched entry: our backup once patched, otherwise the game's own.
+function pristineEntry(p, img) {
+  const b = ramBackup(p, img.key);
+  if (fs.existsSync(b)) {
+    const data = fs.readFileSync(b);
+    if (data.length !== img.length) throw new Error('RAM görüntüsü yedeği bu oyun sürümüne uymuyor (Steam güncellemesi?).');
+    return data;
+  }
+  return readEntry(p, img);
+}
+
 export function readSource(root) {
   const p = gamePaths(root);
   const out = { subtitleUnits: [], subtitleRows: [] };
+  {
+    const img = ramImages(p).find((x) => x.lang === 'en') || ramImages(p)[0];
+    const m2 = loadM2Patches(p.windata, M2_FOLDER[img.lang]);
+    out.ramRows = ramRows(scanRam(readImage(pristineEntry(p, img)).ram, { blocked: m2.ram }));
+  }
   for (const id of Object.keys(DISCS)) {
     const d = openDisc(p, id);
     try {
@@ -121,6 +181,7 @@ export function readSource(root) {
         const calls = parseRadio(d.pristine.readFile(f.radio.lba, f.radio.size));
         out.calls = calls.map((c, i) => ({ call: i, freq: c.freq, size: c.blockEnd - c.start - 8 }));
         out.rows = radioRows(calls).map(({ node, ...r }) => r); // eslint-disable-line no-unused-vars
+        out.menuRows = menuRows(calls);
       }
       for (const u of discSubtitles(p, id, d)) {
         const { rows, ...unit } = u;
@@ -182,6 +243,27 @@ function buildDisc(d, discId, translations) {
     r.node.bytes = Buffer.from(enc.bytes);
     applied++;
   }
+  // save screen: every copy of a location name / answer gets the translation of its id
+  const menuEnglish = new Map(menuRows(calls).map((r) => [r.id, r.text]));
+  const menuDone = new Set();
+  for (const c of calls) {
+    for (const m of menuStrings(c.block)) {
+      const id = `${m.kind === 'saveSjis' ? 'save' : m.kind}:${m.index}`;
+      const t = translations.get(id);
+      if (!t || (t.en !== undefined && t.en !== menuEnglish.get(id))) continue;
+      if (m.kind === 'prompt') {
+        const enc = encodeMgs1Text(t.text.replace(/\s*\n\s*/g, ' '));
+        enc.replaced.forEach((x) => replaced.add(x)); enc.unknown.forEach((x) => unknown.add(x));
+        m.bytes = Buffer.from(enc.bytes);
+      } else {
+        const enc = encodeMgs1SaveName(t.text);
+        enc.replaced.forEach((x) => replaced.add(x)); enc.unknown.forEach((x) => unknown.add(x));
+        m.bytes = Buffer.from(m.kind === 'save' ? enc.bytes : enc.sjis);
+      }
+      menuDone.add(id);
+    }
+  }
+  applied += menuDone.size;
   let built;
   try { built = rebuildRadio(calls); } catch (err) {
     if (err.code !== 'CALL_SIZE') throw err;
@@ -208,10 +290,21 @@ function buildDisc(d, discId, translations) {
     const w = writes.get(e.dirLba) || { data: Buffer.from(d.pristine.data(e.dirLba)) };
     setDirRecord(w.data, e.recOff, lba, size); writes.set(e.dirLba, w);
   }
-  const subs = buildDiscSubtitles(d.pristine, d.pristine.list(), discId, translations);
+  const m2Raw = loadM2Patches(d.windata, M2_DISC_FOLDER).disc[DISC_INDEX[discId]] || [];
+  const subs = buildDiscSubtitles(d.pristine, d.pristine.list(), discId, translations, m2Raw);
   for (const [lba, w] of subs.writes) {
     if (writes.has(lba)) throw new Error('İç hata: altyazı ve codec aynı sektörü değiştiriyor (' + lba + ').');
     writes.set(lba, w);
+  }
+  // M2 rewrites these disc bytes while reading: we must not change any of them
+  for (const r of m2Raw) {
+    for (let raw = r.start; raw < r.end; raw++) {
+      const lba = Math.floor(raw / 2352), o = (raw % 2352) - 24;
+      const w = writes.get(lba);
+      if (w && o >= 0 && o < 2048 && w.data[o] !== d.pristine.data(lba)[o]) {
+        throw new Error(`İç hata: yama, M2'nin oyun sırasında değiştirdiği bir disk bölgesine yazıyor (sektör ${lba}). Hiçbir şey yazılmadı.`);
+      }
+    }
   }
   subs.replaced.forEach((c) => replaced.add(c)); subs.unknown.forEach((c) => unknown.add(c));
   return { writes, applied, subApplied: subs.applied, skipped: skipped + subs.skipped, replaced, unknown, tooLong: subs.tooLong };
@@ -227,7 +320,7 @@ function sectorFor(d, lba, w) {
 
 const installedHashOf = (disc, lbas) => sha1(...[...lbas].sort((a, b) => a - b).map((l) => disc.rawCurrent(l)));
 
-export function install(root, translationList) {
+export function install(root, translationList, { ramSpare = true } = {}) {
   const p = gamePaths(root);
   const translations = new Map(translationList.filter((t) => t && typeof t.id === 'string' && typeof t.text === 'string' && t.text.trim()).map((t) => [t.id, t]));
   if (!translations.size) throw new Error('Kaydedilmiş Türkçe satır yok.');
@@ -242,6 +335,14 @@ export function install(root, translationList) {
       const list = tooLong.slice(0, 12).map((t) => `${label(t.key)} (${t.over} bayt fazla)`).join(', ');
       throw new Error(`${tooLong.length} sahnenin altyazısı oyundaki yere sığmıyor; bu sahnelerdeki çevirileri biraz kısaltın. Hiçbir şey yazılmadı. ${list}${tooLong.length > 12 ? ', ...' : ''}`);
     }
+    // menu texts: build the new RAM images before anything is written
+    const ramPlans = ramImages(p).map((img) => {
+      const orig = pristineEntry(p, img);
+      const ram = readImage(orig).ram;
+      const m2 = loadM2Patches(p.windata, M2_FOLDER[img.lang]);
+      const tr = translateRam(ram, translations, { useSpare: ramSpare, blocked: m2.ram, codeMap: buttonCodeMap(ram, m2) });
+      return { img, orig, tr, data: tr.applied ? buildImage(orig, tr.ram) : orig };
+    });
     const result = {};
     fs.mkdirSync(path.dirname(p.backupBin('x')), { recursive: true });
     for (const { id, d, writes, applied, subApplied, skipped, replaced, unknown } of plans) {
@@ -263,10 +364,21 @@ export function install(root, translationList) {
       info.discs[id] = { rows: applied, subtitleRows: subApplied, installedHash: installedHashOf(d.current, lbas), sectors: lbas.size };
       result[id] = { rows: applied, subtitleRows: subApplied, skipped, written, replaced: [...replaced], unknown: [...unknown] };
     }
+    info.ram = {};
+    let menuRows = 0;
+    for (const { img, orig, tr, data } of ramPlans) {
+      const b = ramBackup(p, img.key);
+      if (!fs.existsSync(b)) { fs.writeFileSync(b + '.tmp', orig); fs.renameSync(b + '.tmp', b); }
+      if (!readEntry(p, img).equals(data)) writeEntry(p, img, data);
+      info.ram[img.key] = { rows: tr.applied, installedHash: sha1(data) };
+      menuRows = Math.max(menuRows, tr.applied);
+      tr.replaced.forEach((c) => { for (const r of Object.values(result)) if (!r.replaced.includes(c)) r.replaced.push(c); });
+      tr.unknown.forEach((c) => { for (const r of Object.values(result)) if (!r.unknown.includes(c)) r.unknown.push(c); });
+    }
     info.installedAt = new Date().toISOString();
     info.psbHash = opened[0].d.loc.psbHash;
     fs.writeFileSync(p.info, JSON.stringify(info, null, 2), 'utf8');
-    return result;
+    return { discs: result, menu: { rows: menuRows } };
   } finally { opened.forEach(({ d }) => d.close()); }
 }
 
@@ -281,6 +393,14 @@ export function uninstall(root) {
       for (const [l, s] of d.backup) if (!d.current.rawCurrent(l).equals(s)) throw new Error(`${DISCS[id].title}: geri yükleme doğrulanamadı.`);
       restored.push(id);
     } finally { d.close(); }
+  }
+  for (const img of ramImages(p)) {
+    const b = ramBackup(p, img.key);
+    if (!fs.existsSync(b)) continue;
+    const orig = fs.readFileSync(b);
+    if (orig.length !== img.length) throw new Error('RAM görüntüsü yedeği bu oyun sürümüne uymuyor; geri yüklenmedi.');
+    writeEntry(p, img, orig);
+    restored.push(img.lang + '-ram');
   }
   fs.rmSync(p.patchDir, { recursive: true, force: true });
   return restored;
@@ -299,5 +419,10 @@ export function status(root) {
     }
     discs[id] = { installed, replaced: !!mine && !installed, rows: mine?.rows || 0, subtitleRows: mine?.subtitleRows || 0 };
   }
-  return { installedAt: info?.installedAt || null, discs, installed: Object.values(discs).some((x) => x.installed) };
+  let menuRows = 0, menuInstalled = false;
+  for (const img of ramImages(p)) {
+    const mine = info?.ram?.[img.key];
+    if (mine && sha1(readEntry(p, img)) === mine.installedHash) { menuInstalled = true; menuRows = Math.max(menuRows, mine.rows); }
+  }
+  return { installedAt: info?.installedAt || null, discs, menu: { installed: menuInstalled, rows: menuRows }, installed: Object.values(discs).some((x) => x.installed) };
 }
