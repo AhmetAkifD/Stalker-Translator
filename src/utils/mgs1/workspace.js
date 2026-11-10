@@ -203,10 +203,13 @@ export function matchTranslations(rows, saved) {
 
 const idOrder = (a, b) => a.localeCompare(b, 'en', { numeric: true });
 
+// u.ok: the row uses the translation of another row with the same English text and the AI checked that it
+// fits this row's scene too (stored as { en, tr: '', ok: true }; the row keeps following that translation).
 export async function writeTranslations(dir, updates) {
   const saved = await readTranslations(dir);
   for (const u of updates) {
     if (u.tr.trim()) saved.set(u.id, { en: u.en, tr: u.tr });
+    else if (u.ok) saved.set(u.id, { en: u.en, tr: '', ok: true });
     else saved.delete(u.id);
   }
   const ordered = [...saved.entries()].sort(([a], [b]) => idOrder(a, b));
@@ -267,11 +270,17 @@ function buildContext(file, rowsById, items, chunk) {
     const r = rowsById.get(it.id);
     if (file.kind === 'vox' && r && r.unit !== unit) { unit = r.unit; lines.push(`--- Conversation ${++conv} ---`); }
     const en = JSON.stringify(it.original);
-    if (pos.has(it.id)) lines.push(`[r${pos.get(it.id)}] ${en}`);
+    if (pos.has(it.id) && it.shared && it.translation === it.shared) {
+      lines.push(`[r${pos.get(it.id)}] ${en} => currently uses the translation made for the same English text in another place: ${JSON.stringify(it.shared)}. Return exactly this translation if it fits here (meaning, speaker, tone, form of address); otherwise return a better translation for this place.`);
+    } else if (pos.has(it.id)) lines.push(`[r${pos.get(it.id)}] ${en}`);
     else lines.push(`      ${en}${it.translation?.trim() ? ` => already translated as ${JSON.stringify(it.translation)}` : ''}`);
   }
   return `${CONTEXT_INTRO[file.kind]}\nThe whole ${{ codec: 'call', menu: 'list', ramName: 'list', ramDesc: 'list', ramUi: 'list', stageStory: 'story', stageLog: 'list', stagePlace: 'list', stageUi: 'list' }[file.kind] || 'scene'} in order (rows marked [rN] are the ones to translate now; the others are for context only, do not return them):\n${lines.join('\n')}`;
 }
+
+// Rows the AI gets: untranslated ones, and rows that follow another row's translation (same English text)
+// until the AI has checked that the translation fits their own scene.
+export const needsMgs1Translation = (it) => !it.translation.trim() || (!!it.shared && it.translation === it.shared && !it.checked && !it.reviewed);
 
 // Editor adapter for one sidebar entry (see DarkMessiahEditor's `source` prop).
 export function createEditorSource(dir, file, rows, extras) {
@@ -281,26 +290,29 @@ export function createEditorSource(dir, file, rows, extras) {
   return {
     ...extras,
     contextFor: (items, chunk) => buildContext(file, rowsById, items, chunk),
+    needsTranslation: needsMgs1Translation,
     load: async () => {
-      const tr = matchTranslations(rows, await readTranslations(dir));
+      const saved = await readTranslations(dir);
+      const tr = matchTranslations(rows, saved);
       shared = new Map(mine.filter((r) => tr.get(r.id).from).map((r) => [r.id, tr.get(r.id).tr]));
       return mine.map((r) => {
         const m = tr.get(r.id);
+        const s = saved.get(r.id);
         return {
           id: r.id,
           key: rowKey(r),
           original: r.text,
           translation: m.tr,
           shared: m.from ? m.tr : null,
-          hint: m.from ? `${m.from} ile aynı İngilizce metin: oradaki çeviri kullanılıyor. Farklı yazarsan bu satırın kendi çevirisi olur.` : null,
+          checked: !!(m.from && s?.ok && s.en === r.text),
+          hint: m.from ? `${m.from} ile aynı İngilizce metin: oradaki çeviri kullanılıyor${s?.ok && s.en === r.text ? ' (yapay zekâ bu sahneye uyduğunu kontrol etti)' : ''}. Farklı yazarsan bu satırın kendi çevirisi olur.` : null,
         };
       });
     },
-    save: (items) => writeTranslations(dir, items.map((i) => ({
-      id: i.id,
-      en: i.original,
-      tr: shared.has(i.id) && shared.get(i.id) === i.translation ? '' : i.translation,
-    }))),
+    save: (items) => writeTranslations(dir, items.map((i) => {
+      const same = shared.has(i.id) && shared.get(i.id) === i.translation;
+      return { id: i.id, en: i.original, tr: same ? '' : i.translation, ok: same && !!(i.reviewed || i.checked) };
+    })),
   };
 }
 

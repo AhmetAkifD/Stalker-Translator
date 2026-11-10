@@ -16,7 +16,7 @@ import { useAiSettings } from '../../hooks/useAiSettings';
 import { useRememberedFolder } from '../../hooks/useRememberedFolder';
 import { useGamePath } from '../../utils/darkmessiah/useGamePath';
 import * as mgs1Api from '../../utils/mgs1/gameApi';
-import { loadSources, buildGroups, buildFiles, computeAllStats, createEditorSource, collectPatch, formatFor } from '../../utils/mgs1/workspace';
+import { loadSources, buildGroups, buildFiles, computeAllStats, createEditorSource, collectPatch, formatFor, needsMgs1Translation } from '../../utils/mgs1/workspace';
 import { initGlossarySystem, loadAllGlossaries, saveGlossary, deleteGlossary } from '../../utils/glossaryManager';
 
 const HANDLE_KEY = 'mgs1-workspace';
@@ -254,6 +254,7 @@ export default function MetalGearSolidTranslator() {
                 const io = createEditorSource(rootHandle, f, sources.rows, {});
                 return { items: await io.load(), save: io.save, contextFor: io.contextFor };
               }}
+              needsTranslation={needsMgs1Translation}
               promptFor={(f) => ai.prompt + formatFor(f).formatRules}
               glossaryFor={() => flatGlossary}
               ai={ai}
