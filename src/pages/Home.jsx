@@ -70,6 +70,17 @@ export default function Home() {
               <ChevronRight className="text-gray-500 group-hover:text-amber-400 transition-colors" />
             </button>
 
+            <button
+              onClick={() => handleGameSelect('peacewalker')}
+              className="w-full flex items-center justify-between p-4 rounded bg-gray-700/50 hover:bg-sky-700/30 border border-transparent hover:border-sky-500 transition-all text-left group mt-2"
+            >
+              <div className="flex flex-col">
+                <span className="font-semibold text-lg group-hover:text-sky-100 transition-colors">METAL GEAR SOLID PEACE WALKER</span>
+                <span className="text-xs text-gray-400 mt-1">Master Collection · Portekizce dil dosyaları · Tek Tıkla Kurulum</span>
+              </div>
+              <ChevronRight className="text-gray-500 group-hover:text-sky-400 transition-colors" />
+            </button>
+
             <button disabled className="w-full flex items-center justify-between p-4 rounded text-left opacity-50 cursor-not-allowed mt-2">
               <div className="flex flex-col">
                 <span className="font-medium text-gray-400">More games coming soon...</span>
@@ -92,8 +103,8 @@ export default function Home() {
               <ChevronRight className="rotate-180" size={16} /> Back
             </button>
             <h1 className="text-3xl font-bold text-gray-100 mb-2">Select Tool</h1>
-            <p className={{ stalker: 'text-blue-300', darkmessiah: 'text-red-300', metalgear: 'text-emerald-300', metalgearsolid: 'text-amber-300' }[selectedGame] || 'text-gray-300'}>
-              {{ stalker: 'S.T.A.L.K.E.R.: Shadow of Chernobyl', darkmessiah: 'Dark Messiah of Might & Magic', metalgear: 'METAL GEAR & METAL GEAR 2: Solid Snake', metalgearsolid: 'METAL GEAR SOLID' }[selectedGame] || ''}
+            <p className={{ stalker: 'text-blue-300', darkmessiah: 'text-red-300', metalgear: 'text-emerald-300', metalgearsolid: 'text-amber-300', peacewalker: 'text-sky-300' }[selectedGame] || 'text-gray-300'}>
+              {{ stalker: 'S.T.A.L.K.E.R.: Shadow of Chernobyl', darkmessiah: 'Dark Messiah of Might & Magic', metalgear: 'METAL GEAR & METAL GEAR 2: Solid Snake', metalgearsolid: 'METAL GEAR SOLID', peacewalker: 'METAL GEAR SOLID PEACE WALKER' }[selectedGame] || ''}
             </p>
           </div>
           
@@ -139,6 +150,19 @@ export default function Home() {
                   </div>
                 </button>
               </>
+            ) : selectedGame === 'peacewalker' ? (
+              <button
+                onClick={() => navigate('/peacewalker')}
+                className="w-full flex items-center p-5 rounded-lg bg-gray-800/80 hover:bg-gray-700/80 border border-gray-600 hover:border-sky-500 backdrop-blur-sm transition-all text-left group shadow-lg"
+              >
+                <div className="flex flex-col">
+                  <div className="flex items-center gap-2 mb-1">
+                    <Languages className="text-sky-400 group-hover:text-sky-300" size={20} />
+                    <span className="font-bold text-lg text-white">Türkçe Yama Stüdyosu</span>
+                  </div>
+                  <span className="text-xs text-gray-400 leading-relaxed">Hikâye, telsiz, görev, eşya ve menü metinlerini çevirin. Yamayı oyuna tek tıkla kurun / kaldırın; Türkçe harfler fontlara eklenir, oyun Portekizce dil seçeneğiyle oynanır.</span>
+                </div>
+              </button>
             ) : selectedGame === 'metalgearsolid' ? (
               <button
                 onClick={() => navigate('/metalgearsolid')}

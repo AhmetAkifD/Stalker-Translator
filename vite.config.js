@@ -4,8 +4,9 @@ import tailwindcss from '@tailwindcss/vite'
 import darkMessiahApi from './server/darkMessiahApi.js'
 import metalGearApi from './server/metalGearApi.js'
 import mgs1Api from './server/mgs1Api.js'
+import mgspwApi from './server/mgspwApi.js'
 
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react(), tailwindcss(), darkMessiahApi(), metalGearApi(), mgs1Api()],
+  plugins: [react(), tailwindcss(), darkMessiahApi(), metalGearApi(), mgs1Api(), mgspwApi()],
 })
