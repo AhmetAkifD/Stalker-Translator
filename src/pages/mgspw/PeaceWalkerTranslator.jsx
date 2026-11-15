@@ -307,7 +307,7 @@ export default function PeaceWalkerTranslator() {
               sourceError={sourceError}
               sourceLoading={sourceLoading}
               onOpenSettings={() => setSettingsOpen(true)}
-              collectPatch={(numbered) => collectPatch(rootHandle, sources, numbered)}
+              collectPatch={(options) => collectPatch(rootHandle, sources, options)}
             />
           )}
         </main>

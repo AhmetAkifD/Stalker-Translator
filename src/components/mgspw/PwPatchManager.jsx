@@ -11,6 +11,8 @@ export default function PwPatchManager({ hasWorkspace, collectPatch, progress, g
   const [message, setMessage] = useState(null); // { type, text }
   const [numbered, setNumbered] = useState(() => { try { return localStorage.getItem('mgspw_numbered_copies') === '1'; } catch { return false; } });
   const toggleNumbered = (v) => { setNumbered(v); try { localStorage.setItem('mgspw_numbered_copies', v ? '1' : '0'); } catch { /* ignore */ } };
+  const [english, setEnglish] = useState(() => { try { return localStorage.getItem('mgspw_english_fallback') !== '0'; } catch { return true; } });
+  const toggleEnglish = (v) => { setEnglish(v); try { localStorage.setItem('mgspw_english_fallback', v ? '1' : '0'); } catch { /* ignore */ } };
 
   const refresh = useCallback(async () => {
     if (!validation?.ok) { setStatus(null); return; }
@@ -38,13 +40,15 @@ export default function PwPatchManager({ hasWorkspace, collectPatch, progress, g
   };
 
   const handleInstall = () => run('install', async () => {
-    const patch = await collectPatch(numbered);
-    const total = Object.values(patch).reduce((s, rows) => s + rows.length, 0);
+    const patch = await collectPatch({ numbered, english });
+    const englishRows = Object.values(patch).reduce((s, rows) => s + rows.filter((r) => r.english).length, 0);
+    const total = Object.values(patch).reduce((s, rows) => s + rows.length, 0) - englishRows;
     if (total === 0) throw new Error('Çalışma klasöründe henüz kaydedilmiş Türkçe satır yok.');
     const res = await installPatch(validation.root, patch);
-    const parts = Object.entries(res.files).map(([k, r]) => `${GROUPS[k]?.title || k}: ${r.rows} satır`);
+    const parts = Object.keys(res.files).map((k) => `${GROUPS[k]?.title || k}: ${patch[k].filter((r) => !r.english).length.toLocaleString('tr-TR')} satır`);
     const note = numbered ? ` Kopya satırlar numaralı kuruldu; liste çalışma klasöründe: ${COPY_LIST_FILE}.` : '';
-    return `Yama kuruldu. ${parts.join(' · ')}.${note} Başlatıcıda dili "Português (Brasil)" seçin.`;
+    const englishNote = englishRows ? ` Çevrilmemiş ${englishRows.toLocaleString('tr-TR')} satır İngilizce yazıldı.` : '';
+    return `Yama kuruldu. ${parts.join(' · ')}.${englishNote}${note} Başlatıcıda dili "Português (Brasil)" seçin.`;
   });
 
   const handleUninstall = () => {
@@ -133,6 +137,13 @@ export default function PwPatchManager({ hasWorkspace, collectPatch, progress, g
             </div>
           )}
 
+          <label className="mb-3 flex items-start gap-2 text-sm text-gray-700 cursor-pointer">
+            <input type="checkbox" checked={english} onChange={(e) => toggleEnglish(e.target.checked)} className="mt-0.5 accent-red-600" />
+            <span>
+              <b>Çevrilmemiş satırlar İngilizce görünsün</b>: henüz çevirmediğin satırlar oyuna Portekizce yerine İngilizce yazılır,
+              böylece oyunda gördüğün çevrilmemiş metni üstteki aramayla bulabilirsin. (İngilizcesi bulunamayan az sayıda satır Portekizce kalır.)
+            </span>
+          </label>
           <label className="mb-4 flex items-start gap-2 text-sm text-gray-700 cursor-pointer">
             <input type="checkbox" checked={numbered} onChange={(e) => toggleNumbered(e.target.checked)} className="mt-0.5 accent-red-600" />
             <span>

@@ -2,7 +2,7 @@
 //   pw_hikaye_turkce.json = { format: 1, file: 'story', entries: { "story:2a618:0:0": { en, pt, tr } } }
 // The English (and Portuguese) texts are read from the game by the local patch service.
 import { getSource } from './gameApi';
-import { isPixelFontText, isPixelCoded, decodePixelText } from './pwText';
+import { isPixelFontText, isPixelCoded, decodePixelText, GAME_LETTERS } from './pwText';
 
 export const TRANSLATION_FILES = { story: 'pw_hikaye_turkce.json', items: 'pw_esyalar_menuler_turkce.json', help: 'pw_yardim_turkce.json' };
 
@@ -199,21 +199,32 @@ export async function computeAllStats(dir, sources, files) {
 
 // Payload for the installer: { story: [{ id, text }], items: [...], help: [...] } with every translated row.
 // numbered: copies get their number (see copyNumbers) and the list is saved to COPY_LIST_FILE.
+// english: untranslated rows get their English text (instead of the game's Portuguese), so anything
+// still untranslated shows up in English and can be found with the search; marked { english: true }.
 export const COPY_LIST_FILE = 'pw_numarali_kopyalar.json';
-export async function collectPatch(dir, sources, numbered = false) {
+const STAND_INS = new Set(Object.values(GAME_LETTERS));
+const hasStandIn = (text) => [...text.replace(/<[^<>\n]{1,40}>|\[[a-z_]+\]/g, '')].some((c) => STAND_INS.has(c));
+export async function collectPatch(dir, sources, { numbered = false, english = false } = {}) {
   const saved = await readAllTranslations(dir, sources);
   const numbers = numbered ? copyNumbers(sources, saved) : new Map();
   const out = {};
   const list = [];
   for (const key of Object.keys(sources)) {
     const tr = matchTranslations(sources[key], saved[key]);
-    out[key] = sources[key].filter((r) => tr.get(r.id).tr.trim()).map((r) => {
+    out[key] = [];
+    for (const r of sources[key]) {
+      const t = tr.get(r.id).tr;
+      if (!t.trim()) {
+        // (English with a stand-in character such as "_" - internal names like "IT_Ration" - stays Portuguese)
+        if (english && r.en && r.en.trim() && !hasStandIn(r.en)) out[key].push({ id: r.id, text: r.en, english: true });
+        continue;
+      }
       const n = numbers.get(r.id);
-      if (!n) return { id: r.id, text: tr.get(r.id).tr };
-      const text = withCopyNumber(tr.get(r.id).tr, n);
+      if (!n) { out[key].push({ id: r.id, text: t }); continue; }
+      const text = withCopyNumber(t, n);
       list.push({ inGame: text.trim(), number: n, id: r.id, english: sourceText(r), translationFrom: tr.get(r.id).from });
-      return { id: r.id, text };
-    });
+      out[key].push({ id: r.id, text });
+    }
   }
   if (numbered) {
     const fh = await dir.getFileHandle(COPY_LIST_FILE, { create: true });
