@@ -7,6 +7,8 @@
 //
 // A runner remembers where it is, so within one bulk run, once key 1 is used up every later request
 // starts straight at key 2 instead of failing through key 1's models again.
+// Every attempt is also reported to aiActivity, which the top bar shows.
+import { newActivityId, reportAttempt, endActivity } from './aiActivity';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -31,6 +33,30 @@ export function createFallbackRunner({ apiKeys = [], models = [], selectedModel,
 
   const label = (c) => `Anahtar ${c.keyIndex + 1} (${maskKey(c.key)}) · ${c.model}`;
 
+  const runInner = async (fn, { shouldStop = () => false, onError } = {}, activityId) => {
+    while (pos < combos.length) {
+      const c = combos[pos];
+      for (let attempt = 1; attempt <= attempts; attempt++) {
+        if (shouldStop()) return { stopped: true };
+        reportAttempt(activityId, { keyIndex: c.keyIndex, keyCount: c.keyCount, keyLabel: maskKey(c.key), model: c.model, attempt, attempts });
+        try {
+          return { ok: true, value: await fn(c.key, c.model), combo: c };
+        } catch (err) {
+          if (shouldStop()) return { stopped: true };
+          console.error(`[${label(c)}] deneme ${attempt}/${attempts} başarısız:`, err);
+          if (onError && onError(err) === 'abort') return { error: err };
+          if (attempt < attempts && retryDelay) await sleep(retryDelay);
+        }
+      }
+      pos++;
+      if (pos < combos.length) {
+        console.warn(`Sıradaki deneniyor: ${label(combos[pos])}`);
+        onSwitch?.(combos[pos]);
+      }
+    }
+    return { exhausted: true };
+  };
+
   return {
     combos,
     label,
@@ -40,27 +66,13 @@ export function createFallbackRunner({ apiKeys = [], models = [], selectedModel,
     // fn(apiKey, model) does one request. Returns { ok, value, combo } on success, { stopped } when
     // shouldStop() became true, { error } when onError(err) answered 'abort' (the caller handles that
     // error itself, e.g. splitting a cut-off answer), or { exhausted } when every pair failed.
-    async run(fn, { shouldStop = () => false, onError } = {}) {
-      while (pos < combos.length) {
-        const c = combos[pos];
-        for (let attempt = 1; attempt <= attempts; attempt++) {
-          if (shouldStop()) return { stopped: true };
-          try {
-            return { ok: true, value: await fn(c.key, c.model), combo: c };
-          } catch (err) {
-            if (shouldStop()) return { stopped: true };
-            console.error(`[${label(c)}] deneme ${attempt}/${attempts} başarısız:`, err);
-            if (onError && onError(err) === 'abort') return { error: err };
-            if (attempt < attempts && retryDelay) await sleep(retryDelay);
-          }
-        }
-        pos++;
-        if (pos < combos.length) {
-          console.warn(`Sıradaki deneniyor: ${label(combos[pos])}`);
-          onSwitch?.(combos[pos]);
-        }
+    async run(fn, opts = {}) {
+      const activityId = newActivityId();
+      try {
+        return await runInner(fn, opts, activityId);
+      } finally {
+        endActivity(activityId);
       }
-      return { exhausted: true };
     },
   };
 }

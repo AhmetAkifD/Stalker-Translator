@@ -73,20 +73,21 @@ export async function readTranslations(dir, game) {
   return new Map(Object.entries(data?.entries || {}).filter(([, v]) => typeof v?.tr === 'string'));
 }
 
-// A saved row is used when its id still holds the same English text. Saved rows whose id no longer
-// matches (a game update moved rows around) are found again by their English text. Rows that are
-// simply identical in English (e.g. 2:0 and 10:0 in METAL GEAR) are NOT filled from each other.
+// Translation of every row: Map(id -> { tr, from }). A row's own saved translation wins (when its id
+// still holds the same English text). A row without one uses the translation of another row with the
+// exact same English text - the games repeat many texts (e.g. the opening briefing is both 2:0 and 10:0,
+// menu words like "EASY" appear several times) and the game may show either copy. `from` is the id the
+// translation was taken from (null for a row's own one or one found again after a game update moved rows).
 export function matchTranslations(rows, saved) {
   const current = new Map(rows.map((r) => [r.id, r.text]));
+  const own = new Map();
+  for (const [id, v] of saved) if (v.tr.trim() && current.get(id) === v.en) own.set(id, v.tr);
   const byEnglish = new Map();
+  for (const r of rows) if (own.has(r.id) && !byEnglish.has(r.text)) byEnglish.set(r.text, { tr: own.get(r.id), from: r.id });
   for (const [id, v] of saved) {
-    if (current.get(id) === v.en) continue;
-    if (v.tr.trim() && !byEnglish.has(v.en)) byEnglish.set(v.en, v.tr);
+    if (!own.has(id) && v.tr.trim() && !byEnglish.has(v.en)) byEnglish.set(v.en, { tr: v.tr, from: null });
   }
-  return new Map(rows.map((r) => {
-    const s = saved.get(r.id);
-    return [r.id, s && s.en === r.text ? s.tr : byEnglish.get(r.text) || ''];
-  }));
+  return new Map(rows.map((r) => [r.id, own.has(r.id) ? { tr: own.get(r.id), from: null } : byEnglish.get(r.text) || { tr: '', from: null }]));
 }
 
 // Saves the given rows of one game (other rows already in the file are kept).
@@ -112,18 +113,31 @@ const speakerOf = (text) => /^([^\n\\]{1,24})\\[rs]/.exec(text)?.[1];
 
 export function createEditorSource(dir, file, rows, extras) {
   const mine = rows.filter((r) => r.section === file.section);
+  let shared = new Map(); // id -> translation taken from an identical row when the file was opened
   return {
     ...extras,
     load: async () => {
-      const tr = matchTranslations(mine, await readTranslations(dir, file.game));
-      return mine.map((r) => ({
-        id: r.id,
-        key: `${r.section}:${r.index}${speakerOf(r.text) ? ' · ' + speakerOf(r.text) : ''}`,
-        original: r.text,
-        translation: tr.get(r.id) || '',
-      }));
+      // All rows of the game are matched, so identical texts in other sections are found too.
+      const tr = matchTranslations(rows, await readTranslations(dir, file.game));
+      shared = new Map(mine.filter((r) => tr.get(r.id).from).map((r) => [r.id, tr.get(r.id).tr]));
+      return mine.map((r) => {
+        const m = tr.get(r.id);
+        return {
+          id: r.id,
+          key: `${r.section}:${r.index}${speakerOf(r.text) ? ' · ' + speakerOf(r.text) : ''}`,
+          original: r.text,
+          translation: m.tr,
+          shared: m.from ? m.tr : null,
+          hint: m.from ?`${m.from} ile aynı İngilizce metin: oradaki çeviri kullanılıyor. Farklı yazarsan bu satırın kendi çevirisi olur.` : null,
+        };
+      });
     },
-    save: (items) => writeTranslations(dir, file.game, items.map((i) => ({ id: i.id, en: i.original, tr: i.translation }))),
+    // A shared translation that was not changed is not stored on this row, so it keeps following its source.
+    save: (items) => writeTranslations(dir, file.game, items.map((i) => ({
+      id: i.id,
+      en: i.original,
+      tr: shared.has(i.id) && shared.get(i.id) === i.translation ? '' : i.translation,
+    }))),
   };
 }
 
@@ -133,7 +147,7 @@ export async function computeAllStats(dir, sources, files) {
     const tr = matchTranslations(sources[game], await readTranslations(dir, game));
     for (const f of files.filter((x) => x.game === game)) {
       const mine = sources[game].filter((r) => r.section === f.section);
-      stats[f.id] = { total: mine.length, translated: mine.filter((r) => tr.get(r.id)?.trim()).length };
+      stats[f.id] = { total: mine.length, translated: mine.filter((r) => tr.get(r.id).tr.trim()).length };
     }
   }
   return stats;
@@ -144,7 +158,7 @@ export async function collectPatch(dir, sources) {
   const out = {};
   for (const game of Object.keys(sources)) {
     const tr = matchTranslations(sources[game], await readTranslations(dir, game));
-    out[game] = sources[game].filter((r) => tr.get(r.id)?.trim()).map((r) => ({ id: r.id, text: tr.get(r.id) }));
+    out[game] = sources[game].filter((r) => tr.get(r.id).tr.trim()).map((r) => ({ id: r.id, text: tr.get(r.id).tr }));
   }
   return out;
 }

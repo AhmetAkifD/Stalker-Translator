@@ -1,44 +1,23 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { translateText, translateKeyed, countKeyedTokens, matchGlossaryTerms } from '../../utils/geminiApi';
-import { readEntries, writeEntries } from '../../utils/darkmessiah/workspace';
+import { createDarkMessiahSource } from '../../utils/darkmessiah/workspace';
+import { translateRowsInBulk, splitIntoChunks, toEntries } from '../../utils/bulkTranslate';
 import { checkFormatting, DM_FORMAT_RULES } from '../../utils/darkmessiah/valveLocalization';
 import { createFallbackRunner } from '../../utils/aiFallback';
-import { Save, Loader2, Zap, Copy, Check, BookOpen, Search, AlertTriangle, ChevronLeft, ChevronRight, Square, Calculator } from 'lucide-react';
+import { Save, Loader2, Zap, Copy, Check, BookOpen, Search, AlertTriangle, ChevronLeft, ChevronRight, Square, Calculator, Link2 } from 'lucide-react';
+import { handleTranslationTab, TRANSLATION_FIELD } from '../../utils/translationFieldNav';
 
 const fmt = (n) => Number(n || 0).toLocaleString('tr-TR');
-// Row IDs sent to the API are the row's position inside its request ("r0", "r1", ...).
-const toEntries = (chunk) => chunk.map((b, k) => ({ id: 'r' + k, text: b.original }));
 
 const PAGE_SIZE = 50;
-// Source text per request. ~40k characters stays far below Gemini's output limit even after
-// Turkish expansion, so almost every file is translated in a single request.
-const MAX_CHUNK_CHARS = 40000;
-const MAX_CHUNK_ITEMS = 1500;
-const MIN_SPLIT = 20;
 
 // Some game rows have an empty (or whitespace-only) English text, e.g. "Arantir_striking0" "".
 const isEmptyRow = (item) => !item.original.trim();
 
-function splitIntoChunks(list) {
-  const chunks = [];
-  let current = [];
-  let size = 0;
-  for (const it of list) {
-    const len = it.original.length + it.key.length + 8;
-    if (current.length && (size + len > MAX_CHUNK_CHARS || current.length >= MAX_CHUNK_ITEMS)) {
-      chunks.push(current);
-      current = [];
-      size = 0;
-    }
-    current.push(it);
-    size += len;
-  }
-  if (current.length) chunks.push(current);
-  return chunks;
-}
-
 // `source` (optional) lets another game reuse this editor: { load(): items, save(items), formatRules, check(original, translation) }.
-// items = [{ id, key, original, translation }]. Without it the Dark Messiah files in `resourceDir` are used.
+// `source.contextFor(items, chunk)` (optional) returns read-only context (e.g. the whole scene) sent with each AI request.
+// items = [{ id, key, original, translation }]. Without it the Dark Messiah files in `resourceDir` are used
+// (createDarkMessiahSource).
 export default function DarkMessiahEditor({
   file,
   resourceDir,
@@ -52,6 +31,8 @@ export default function DarkMessiahEditor({
   onOpenGlossary = () => {},
   onSaved = () => {},
   onDirtyChange = () => {},
+  targetId = null, // row to show (from the global search); onTargetShown is called once it is on screen
+  onTargetShown = () => {},
 }) {
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true); // true from the start: no "no rows" flash before the first load
@@ -68,10 +49,11 @@ export default function DarkMessiahEditor({
   // Token info: estimate before a bulk run (input tokens) and real usage reported after it.
   const [tokenEstimate, setTokenEstimate] = useState(null); // { loading } | { tokens, requests, rows, estimated }
   const [lastUsage, setLastUsage] = useState(null); // { input, output, total, requests }
-  const usageRef = useRef(null);
 
+  const io = useMemo(() => source || createDarkMessiahSource(resourceDir, file), [source, resourceDir, file]);
   const fullPrompt = prompt + (source ? source.formatRules : DM_FORMAT_RULES);
   const checkRow = source ? source.check : checkFormatting;
+  const contextFor = source?.contextFor ? (chunk) => source.contextFor(items, chunk) : undefined;
   const keys = apiKeys.length ? apiKeys : [apiKey];
   const newRunner = (onSwitch) => createFallbackRunner({ apiKeys: keys, models: fallbackModels, selectedModel, onSwitch });
 
@@ -80,15 +62,7 @@ export default function DarkMessiahEditor({
     (async () => {
       setLoading(true);
       try {
-        let loaded;
-        if (source) {
-          loaded = await source.load();
-        } else {
-          const english = (await readEntries(resourceDir, file.englishSegs)) || [];
-          const turkish = (await readEntries(resourceDir, file.turkishSegs)) || [];
-          const tr = new Map(turkish.map((e) => [e.id, e.value]));
-          loaded = english.map((e) => ({ id: e.id, key: e.key, original: e.value, translation: tr.get(e.id) || '' }));
-        }
+        const loaded = await io.load();
         if (cancelled) return;
         setItems(loaded);
         setDirty(false);
@@ -101,7 +75,7 @@ export default function DarkMessiahEditor({
       if (!cancelled) setLoading(false);
     })();
     return () => { cancelled = true; };
-  }, [file, resourceDir, source]);
+  }, [io]);
 
   useEffect(() => { onDirtyChange(dirty); }, [dirty, onDirtyChange]);
 
@@ -144,7 +118,9 @@ export default function DarkMessiahEditor({
   }, [items, filter, query, warnings]);
 
   // Rows "Toplu Çevir" would send right now (untranslated, non-empty, in the current filter/search).
-  const todoRows = useMemo(() => visible.filter((i) => !i.translation.trim() && !isEmptyRow(i)), [visible]);
+  // A source may also send rows that have a translation (source.needsTranslation, e.g. shared ones to review).
+  const needsWork = source?.needsTranslation || ((i) => !i.translation.trim());
+  const todoRows = useMemo(() => visible.filter((i) => needsWork(i) && !isEmptyRow(i)), [visible]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Glossary terms that appear in the rows "Toplu Çevir" would send (when nothing is left to translate:
   // in the whole file). Same matching as the API requests, so this is what the model receives.
@@ -160,7 +136,7 @@ export default function DarkMessiahEditor({
   const estimateTokens = async (rows) => {
     const chunks = splitIntoChunks(rows);
     setTokenEstimate({ loading: true });
-    const counts = await Promise.all(chunks.map((c) => countKeyedTokens(toEntries(c), apiKey, fullPrompt, selectedModel, glossary)));
+    const counts = await Promise.all(chunks.map((c) => countKeyedTokens(toEntries(c), apiKey, fullPrompt, selectedModel, glossary, contextFor ? contextFor(c) : '')));
     const est = {
       tokens: counts.reduce((s, c) => s + c.tokens, 0),
       estimated: counts.some((c) => c.estimated),
@@ -175,8 +151,23 @@ export default function DarkMessiahEditor({
   const currentPage = Math.min(page, pageCount - 1);
   const pageItems = visible.slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE);
 
-  const updateTranslations = (updates) => {
-    setItems((prev) => prev.map((it) => (updates.has(it.id) ? { ...it, translation: updates.get(it.id) } : it)));
+  // Search result: clear the filters, go to the row's page, mark it and scroll to it.
+  const [highlightId, setHighlightId] = useState(null);
+  useEffect(() => {
+    if (loading || !targetId) return;
+    const index = items.findIndex((i) => i.id === targetId);
+    onTargetShown();
+    if (index < 0) return;
+    setFilter('all');
+    setQuery('');
+    setPage(Math.floor(index / PAGE_SIZE));
+    setHighlightId(targetId);
+    setTimeout(() => document.getElementById(`dm-row-${targetId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 80);
+  }, [loading, targetId, items]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // fromAi: answers of the bulk translation (marked `reviewed`, see AutoTranslatePanel)
+  const updateTranslations = (updates, fromAi = false) => {
+    setItems((prev) => prev.map((it) => (updates.has(it.id) ? { ...it, translation: updates.get(it.id), ...(fromAi ? { reviewed: true } : {}) } : it)));
     setDirty(true);
     setSaveStatus('Kaydedilmemiş değişiklikler var');
   };
@@ -184,8 +175,7 @@ export default function DarkMessiahEditor({
   const handleSave = async () => {
     setSaveStatus('Kaydediliyor...');
     try {
-      if (source) await source.save(items);
-      else await saveDarkMessiah();
+      await io.save(items);
       setDirty(false);
       setSaveStatus('Kaydedildi');
       const nonEmpty = items.filter((i) => !isEmptyRow(i));
@@ -197,25 +187,15 @@ export default function DarkMessiahEditor({
     }
   };
 
-  const saveDarkMessiah = async () => {
-    // Repeated keys are matched by occurrence order, so once one copy is translated every copy is written
-    // (untranslated copies keep the English text) to keep the order intact when the file is reopened.
-    const lower = (i) => i.key.toLowerCase();
-    const counts = new Map();
-    for (const i of items) counts.set(lower(i), (counts.get(lower(i)) || 0) + 1);
-    const translatedKeys = new Set(items.filter((i) => i.translation.trim()).map(lower));
-    const entries = items
-      .filter((i) => i.translation.trim() || (counts.get(lower(i)) > 1 && translatedKeys.has(lower(i))))
-      .map((i) => ({ key: i.key, value: i.translation.trim() ? i.translation : i.original }));
-    await writeEntries(resourceDir, file.turkishSegs, entries);
-  };
-
   const handleTranslateSingle = async (item) => {
     if (isEmptyRow(item)) return;
     if (!apiKey) return alert('Önce sağ üstteki Ayarlar bölümünden Gemini API anahtarınızı girin.');
     setTranslatingId(item.id);
     const res = await newRunner().run(async (key, m) => {
-      const t = await translateText(item.original, key, fullPrompt, m, glossary);
+      // With a scene context the row goes through the keyed request, so the model sees the whole scene.
+      const t = contextFor
+        ? (await translateKeyed(toEntries([item]), key, fullPrompt, m, glossary, undefined, contextFor([item]))).get('r0')
+        : await translateText(item.original, key, fullPrompt, m, glossary);
       if (!t) throw new Error('Boş cevap');
       return t;
     });
@@ -224,38 +204,9 @@ export default function DarkMessiahEditor({
     setTranslatingId(null);
   };
 
-  // One request per chunk. Rows are sent with IDs and answers are matched by ID, so a skipped row
-  // can never shift the others. Returns Map(itemId -> translation) with the rows that came back,
-  // 'split' when the JSON answer was cut off (too big), or null when every model failed / stop.
-  // `runner` keeps its place between chunks: once a key is used up, later chunks start at the next key.
-  const requestChunk = async (chunk, runner) => {
-    const canSplit = chunk.length > MIN_SPLIT;
-    const entries = toEntries(chunk);
-    const r = await runner.run(
-      (key, m) => translateKeyed(entries, key, fullPrompt, m, glossary, controllerRef.current?.signal),
-      {
-        shouldStop: () => abortRef.current,
-        // A cut-off JSON answer means the request was too big, not that the key/model is broken.
-        onError: (err) => (canSplit && /JSON/i.test(err.message) ? 'abort' : undefined),
-      },
-    );
-    if (r.error) return 'split';
-    if (!r.ok) return null;
-    const res = r.value;
-    if (res.usage && usageRef.current) {
-      const u = usageRef.current;
-      u.input += res.usage.promptTokenCount || 0;
-      u.output += res.usage.candidatesTokenCount || 0;
-      u.total += res.usage.totalTokenCount || 0;
-      u.requests++;
-    }
-    // A valid answer is returned even if some (or all) rows are missing: those rows are retried
-    // on their own by the caller instead of being treated as an API failure.
-    return new Map(chunk.flatMap((b, k) => (res.has('r' + k) ? [[b.id, res.get('r' + k)]] : [])));
-  };
-
   // Like the S.T.A.L.K.E.R. editor, the whole selection goes in as few requests as possible.
   // Only very large files are split (by text size) so a single answer is never cut off.
+  // The loop itself is shared with the automatic translator (translateRowsInBulk).
   const handleBulkTranslate = async () => {
     if (!apiKey) return alert('Önce sağ üstteki Ayarlar bölümünden Gemini API anahtarınızı girin.');
     const todo = todoRows;
@@ -265,55 +216,28 @@ export default function DarkMessiahEditor({
     const est = tokenEstimate && !tokenEstimate.loading ? tokenEstimate : await estimateTokens(todo);
     if (!confirm(`${todo.length} çevrilmemiş satır yapay zekayla çevrilecek (${chunks.length} API isteği).\nGönderilecek metin: ${est.estimated ? 'yaklaşık ' : ''}${fmt(est.tokens)} token (cevap tokenleri buna dahil değil).\n\nDevam edilsin mi?`)) return;
 
-    usageRef.current = { input: 0, output: 0, total: 0, requests: 0 };
     abortRef.current = false;
     controllerRef.current = new AbortController();
-    let done = 0;
-    let requests = 0;
-    let failed = 0;
-    const skipped = [];
-    const retries = new Map();
     let using = null; // shown on the stop button after a switch: "Anahtar 2 · model"
-    setBulk({ done, total: todo.length, requests, using });
+    setBulk({ done: 0, total: todo.length, requests: 0, using });
     const runner = newRunner((c) => {
       using = `Anahtar ${c.keyIndex + 1} · ${c.model}`;
       setBulk((b) => (b ? { ...b, using } : b));
     });
 
-    const queue = [...chunks];
-    while (queue.length && !abortRef.current) {
-      const chunk = queue.shift();
-      requests++;
-      setBulk({ done, total: todo.length, requests, using });
-      const res = await requestChunk(chunk, runner);
-      if (res === 'split') {
-        // Answer was cut off: send the same rows again as two smaller requests.
-        const mid = Math.ceil(chunk.length / 2);
-        queue.unshift(chunk.slice(0, mid), chunk.slice(mid));
-      } else if (res) {
-        updateTranslations(res);
-        done += res.size;
-        // Rows the model skipped are re-sent on their own (at most twice), then left untranslated.
-        const missing = chunk.filter((b) => !res.has(b.id));
-        const again = [];
-        for (const b of missing) {
-          const n = (retries.get(b.id) || 0) + 1;
-          retries.set(b.id, n);
-          if (n <= 2) again.push(b);
-          else { skipped.push(b); done++; }
-        }
-        if (again.length) queue.unshift(again);
-      } else if (!abortRef.current) {
-        // Every key and model failed (usually quota or network): stop instead of burning more requests.
-        failed = todo.length - done;
-        break;
-      }
-      setBulk({ done, total: todo.length, requests, using });
-    }
+    const { skipped, failed, usage } = await translateRowsInBulk(todo, {
+      runner,
+      prompt: fullPrompt,
+      glossary,
+      contextFor,
+      shouldStop: () => abortRef.current,
+      getSignal: () => controllerRef.current?.signal,
+      onTranslated: (m) => updateTranslations(m, true),
+      onProgress: (p) => setBulk({ ...p, using }),
+    });
     controllerRef.current = null;
     setBulk(null);
-    if (usageRef.current?.requests) setLastUsage({ ...usageRef.current });
-    usageRef.current = null;
+    if (usage.requests) setLastUsage(usage);
     if (failed) alert(`Tüm API anahtarları ve modeller hata verdiği için ${failed} satır çevrilemedi (kota veya bağlantı sorunu olabilir; ayrıntı tarayıcı konsolunda). Çevrilenler korunur, "Toplu Çevir" ile kalanlara devam edebilirsiniz.`);
     else if (skipped.length) alert(`Model ${skipped.length} satırı tekrar denemelere rağmen çevirmedi; bu satırlar boş bırakıldı ve diğer çevirileri etkilemedi:\n${skipped.slice(0, 10).map((b) => b.key.trim()).join(', ')}${skipped.length > 10 ? ', ...' : ''}`);
   };
@@ -482,7 +406,7 @@ export default function DarkMessiahEditor({
           {pageItems.map((item) => {
             const problems = warnings.get(item.id);
             return (
-              <div key={item.id} className={`bg-white rounded-xl shadow-sm border overflow-hidden ${problems ? 'border-amber-300' : 'border-gray-200'}`}>
+              <div key={item.id} id={`dm-row-${item.id}`} className={`bg-white rounded-xl shadow-sm border overflow-hidden ${problems ? 'border-amber-300' : 'border-gray-200'} ${highlightId === item.id ? 'ring-2 ring-yellow-400' : ''}`}>
                 <div className="flex">
                   <div className="w-1/2 p-4 bg-gray-50/60 border-r border-gray-100 min-w-0">
                     <div className="flex items-center justify-between mb-2 gap-2">
@@ -514,9 +438,17 @@ export default function DarkMessiahEditor({
                     <textarea
                       value={item.translation}
                       onChange={(e) => updateTranslations(new Map([[item.id, e.target.value]]))}
+                      onKeyDown={handleTranslationTab}
+                      {...TRANSLATION_FIELD}
                       className="w-full min-h-[72px] p-2 border border-gray-200 rounded-md resize-y focus:ring-2 focus:ring-red-400 focus:outline-none text-gray-800 leading-relaxed placeholder-gray-300"
                       placeholder="Boş bırakılırsa oyunda İngilizcesi görünür..."
                     />
+                    {item.hint && item.translation === item.shared && (
+                      <div className="mt-1.5 flex items-start gap-1.5 text-xs text-indigo-700">
+                        <Link2 size={13} className="shrink-0 mt-0.5" />
+                        <span>{item.hint}</span>
+                      </div>
+                    )}
                     {problems && (
                       <div className="mt-1.5 flex items-start gap-1.5 text-xs text-amber-700">
                         <AlertTriangle size={13} className="shrink-0 mt-0.5" />

@@ -1,10 +1,10 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { translateText, translateKeyed, checkTokenLimit } from '../utils/geminiApi';
-import { replaceTurkishCharacters } from '../utils/turkishReplacer';
-import { extractTranslations, applyTranslations, hasStringTable, hasXmlDeclaration, removeXmlDeclaration, removeStringTableTags } from '../utils/xmlUtils';
-import { readXmlFile, saveFileToFolder } from '../utils/fileSystem';
+import { hasStringTable, hasXmlDeclaration, removeXmlDeclaration, removeStringTableTags } from '../utils/xmlUtils';
+import { loadStalkerFile, saveStalkerFile } from '../utils/stalkerFiles';
 import { createFallbackRunner } from '../utils/aiFallback';
 import { Save, Loader2, ArrowRight, ArrowDown, Zap, Calculator, Copy, Check, AlertTriangle, Eye, Wrench, BookOpen, XCircle, Trash2 } from 'lucide-react';
+import { handleTranslationTab, TRANSLATION_FIELD } from '../utils/translationFieldNav';
 
 export default function Editor({ 
   fileHandle, 
@@ -33,6 +33,8 @@ export default function Editor({
   const [tokenInfo, setTokenInfo] = useState({ checked: false, tokens: 0, loading: false });
   const [highlightedId, setHighlightedId] = useState(null);
   const [copiedId, setCopiedId] = useState(null);
+  // Rows already translated in an earlier session (their text differs from the English source file).
+  const [doneIds, setDoneIds] = useState(() => new Set());
 
   useEffect(() => {
     if (fileHandle) {
@@ -83,9 +85,10 @@ export default function Editor({
     setLoading(true);
     setSaveStatus("");
     try {
-      const xmlString = await readXmlFile(fileHandle);
-      setOriginalXml(xmlString);
-      const extracted = extractTranslations(xmlString);
+      // Earlier translations: see loadStalkerFile (shared with the automatic translator).
+      const { xml, items: extracted, doneIds: done } = await loadStalkerFile(directoryHandle, fileHandle, fileCategory);
+      setOriginalXml(xml);
+      setDoneIds(done);
       setItems(extracted);
     } catch (error) {
       console.error(error);
@@ -95,6 +98,12 @@ export default function Editor({
     }
   };
 
+  // Rows bulk translation sends: non-empty English text, empty translation box and not translated
+  // in an earlier session. Manual and saved translations are never sent or overwritten.
+  const rowsToTranslate = () => items
+    .map((item, i) => ({ id: 'r' + i, index: i, text: item.originalText || '' }))
+    .filter(p => p.text.trim() !== '' && !(items[p.index].translatedText || '').trim() && !doneIds.has(items[p.index].id));
+
   const checkTokens = async () => {
     if (!apiKey) {
       alert("Please enter your Gemini API Key first.");
@@ -102,7 +111,7 @@ export default function Editor({
     }
     setTokenInfo({ ...tokenInfo, loading: true });
     try {
-      const originalTexts = items.map(i => i.originalText);
+      const originalTexts = rowsToTranslate().map(p => p.text);
       const tokens = await checkTokenLimit(originalTexts, apiKey, prompt, selectedModel, glossary);
       setTokenInfo({ checked: true, tokens, loading: false });
       return tokens;
@@ -123,13 +132,17 @@ export default function Editor({
       return;
     }
 
+    if (rowsToTranslate().length === 0) {
+      alert("Çevrilmemiş satır yok. Toplu çeviri yalnızca çeviri alanı boş olan ve daha önce çevrilmemiş satırları gönderir.");
+      return;
+    }
     const tokens = await checkTokens();
     if (tokens > 230000) {
       alert("Warning: Token count (" + tokens + ") is very close to the 250,000 limit. Please translate manually or split the file.");
       return;
     }
     
-    if (!confirm("Are you sure you want to translate all " + items.length + " items at once? This will consume about " + tokens + " input tokens.")) {
+    if (!confirm(`${rowsToTranslate().length} çevrilmemiş satır yapay zekayla çevrilecek (çevrilmiş ${items.length - rowsToTranslate().length} satır gönderilmez). Yaklaşık ${tokens} giriş tokeni kullanılacak. Devam edilsin mi?`)) {
       return;
     }
 
@@ -140,9 +153,7 @@ export default function Editor({
     // If the model skips a row, only that row stays untranslated; the next attempt re-sends just the missing rows.
     // Rows with an empty original text have nothing to translate and are never sent
     // (an empty answer would otherwise look like a skipped row and be re-requested).
-    let pending = items
-      .map((item, i) => ({ id: 'r' + i, index: i, text: item.originalText || '' }))
-      .filter(p => p.text.trim() !== '');
+    let pending = rowsToTranslate();
     let translatedCount = 0;
 
     // Fallback: for each API key (in list order) the models from the selected one downwards, 2 tries each.
@@ -226,25 +237,7 @@ export default function Editor({
   const handleSave = async () => {
     try {
       setSaveStatus("Saving...");
-      // 1. Generate the Turkish XML
-      let xml_TR = applyTranslations(originalXml, items);
-      
-      // 2. Generate the English XML
-      const currentTexts = extractTranslations(xml_TR);
-      const cleanedCurrentItems = currentTexts.map(item => ({
-        ...item,
-        translatedText: replaceTurkishCharacters(item.originalText)
-      }));
-      let xml_EN = applyTranslations(xml_TR, cleanedCurrentItems);
-
-      // 3. Save to translated_files (English characters)
-      await saveFileToFolder(directoryHandle, fileHandle, "translated_files", xml_EN);
-      
-      // 4. Save to backups (Turkish characters) - ONLY if not editing the translated file
-      if (fileCategory !== "translated_files") {
-        await saveFileToFolder(directoryHandle, fileHandle, "backups", xml_TR);
-      }
-      
+      await saveStalkerFile(directoryHandle, fileHandle, originalXml, items, fileCategory);
       setSaveStatus("Saved successfully!");
       setTimeout(() => setSaveStatus(""), 3000);
     } catch (error) {
@@ -498,6 +491,8 @@ export default function Editor({
                   <textarea 
                     value={item.translatedText}
                     onChange={(e) => handleManualEdit(index, e.target.value)}
+                    onKeyDown={handleTranslationTab}
+                    {...TRANSLATION_FIELD}
                     className="flex-1 p-3 bg-white border border-gray-300 rounded text-sm text-gray-800 min-h-[60px] focus:ring-2 focus:ring-blue-500 outline-none resize-y"
                     placeholder="Translation will appear here..."
                   />

@@ -55,6 +55,31 @@ export async function writeEntries(dir, segs, entries) {
   await w.close();
 }
 
+// Read/write adapter for one translation file, used by the editor and the automatic translator.
+// items = [{ id, key, original, translation }]
+export function createDarkMessiahSource(resourceDir, file) {
+  return {
+    load: async () => {
+      const english = (await readEntries(resourceDir, file.englishSegs)) || [];
+      const turkish = (await readEntries(resourceDir, file.turkishSegs)) || [];
+      const tr = new Map(turkish.map((e) => [e.id, e.value]));
+      return english.map((e) => ({ id: e.id, key: e.key, original: e.value, translation: tr.get(e.id) || '' }));
+    },
+    // Repeated keys are matched by occurrence order, so once one copy is translated every copy is written
+    // (untranslated copies keep the English text) to keep the order intact when the file is reopened.
+    save: async (items) => {
+      const lower = (i) => i.key.toLowerCase();
+      const counts = new Map();
+      for (const i of items) counts.set(lower(i), (counts.get(lower(i)) || 0) + 1);
+      const translatedKeys = new Set(items.filter((i) => i.translation.trim()).map(lower));
+      const entries = items
+        .filter((i) => i.translation.trim() || (counts.get(lower(i)) > 1 && translatedKeys.has(lower(i))))
+        .map((i) => ({ key: i.key, value: i.translation.trim() ? i.translation : i.original }));
+      await writeEntries(resourceDir, file.turkishSegs, entries);
+    },
+  };
+}
+
 function groupOf(name) {
   if (name.startsWith('mm_itemnames')) return 'ui';
   if (name.startsWith('closecaption')) return 'captions';

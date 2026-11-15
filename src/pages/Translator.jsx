@@ -11,7 +11,9 @@ import AiSettingsSection from '../components/shared/AiSettingsSection'
 import { useAiSettings } from '../hooks/useAiSettings'
 import { useRememberedFolder } from '../hooks/useRememberedFolder'
 import ReopenFolderBanner from '../components/shared/ReopenFolderBanner'
-import { BookOpen } from 'lucide-react'
+import { BookOpen, Wand2 } from 'lucide-react'
+import AutoTranslatePanel from '../components/shared/AutoTranslatePanel'
+import { loadStalkerFile, saveStalkerFile } from '../utils/stalkerFiles'
 
 const STALKER_DEFAULT_PROMPT = 'Translate this game dialogue to Turkish. Just return the translation without any markdown or quotes.'
 
@@ -27,7 +29,8 @@ export default function Translator({ initialMode = 'editor' }) {
   const [selectedFile, setSelectedFile] = useState(null)
   const [fileCategory, setFileCategory] = useState("original")
   const [targetItemId, setTargetItemId] = useState(null)
-  const [viewMode, setViewMode] = useState(initialMode) // 'editor' | 'viewer' | 'glossary'
+  const [viewMode, setViewMode] = useState(initialMode) // 'editor' | 'viewer' | 'glossary' | 'auto'
+  const [autoRunning, setAutoRunning] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const ai = useAiSettings({ promptKey: 'geminiPrompt', defaultPrompt: STALKER_DEFAULT_PROMPT })
   const { apiKey, prompt, model, models } = ai
@@ -199,6 +202,24 @@ export default function Translator({ initialMode = 'editor' }) {
   }
 
 
+  // Leaving the automatic translator while it runs stops it (after asking).
+  const changeView = (mode) => {
+    setSettingsOpen(false);
+    if (mode === viewMode) return;
+    if (viewMode === 'auto' && autoRunning && !confirm('Otomatik çeviri sürüyor. Durdurulsun mu? (O ana kadar çevrilenler kaydedildi.)')) return;
+    setViewMode(mode);
+  };
+
+  // Automatic translator: the English source files of the working folder, in sidebar order.
+  const autoFiles = originalFiles.map((h) => ({ id: h.name, label: h.name, handle: h }));
+  const openAutoFile = async (f) => {
+    const { xml, items } = await loadStalkerFile(directoryHandle, f.handle, 'original');
+    return {
+      items: items.map((i) => ({ id: i.id, key: i.id, original: i.originalText || '', translation: i.translatedText || '' })),
+      save: (next) => saveStalkerFile(directoryHandle, f.handle, xml, next.map((n) => ({ id: n.id, originalText: n.original, translatedText: n.translation })), 'original'),
+    };
+  };
+
   const handleFixBrokenFiles = async () => {
     // Disabled
   };
@@ -221,7 +242,7 @@ export default function Translator({ initialMode = 'editor' }) {
       <AppHeader
         title="S.T.A.L.K.E.R.: SHADOW OF CHERNOBYL · XML ÇEVİRİ"
         accent="blue"
-        onBack={() => navigate('/')}
+        onBack={() => (!autoRunning || confirm('Otomatik çeviri sürüyor. Durdurulsun mu?')) && navigate('/')}
         settingsOpen={settingsOpen}
         onToggleSettings={() => setSettingsOpen((o) => !o)}
       >
@@ -230,6 +251,7 @@ export default function Translator({ initialMode = 'editor' }) {
             directoryHandle={directoryHandle}
             files={originalFiles}
             onSelectResult={(fileHandle, id) => {
+              if (viewMode === 'auto' && autoRunning && !confirm('Otomatik çeviri sürüyor. Durdurulsun mu?')) return;
               setSettingsOpen(false);
               setViewMode('editor');
               setSelectedFile(fileHandle);
@@ -244,7 +266,16 @@ export default function Translator({ initialMode = 'editor' }) {
           disabled={!directoryHandle}
           title={directoryHandle ? undefined : 'Önce bir klasör seçin'}
           active={viewMode === 'glossary' && !settingsOpen}
-          onClick={() => { setSettingsOpen(false); setViewMode(viewMode === 'glossary' ? 'editor' : 'glossary'); }}
+          onClick={() => changeView(viewMode === 'glossary' ? 'editor' : 'glossary')}
+        />
+        <HeaderButton
+          icon={Wand2}
+          label="Otomatik"
+          accent="blue"
+          disabled={!directoryHandle}
+          title={directoryHandle ? 'Otomatik çeviri' : 'Önce bir klasör seçin'}
+          active={viewMode === 'auto' && !settingsOpen}
+          onClick={() => changeView(viewMode === 'auto' ? 'editor' : 'auto')}
         />
       </AppHeader>
 
@@ -259,7 +290,7 @@ export default function Translator({ initialMode = 'editor' }) {
           sidebarWidth={sidebarWidth}
           invalidFiles={invalidFiles}
           viewMode={viewMode}
-          onViewModeChange={(mode) => { setSettingsOpen(false); setViewMode(mode); }}
+          onViewModeChange={changeView}
           onFixBrokenFiles={handleFixBrokenFiles}
           isFixing={isFixing}
           onSelectFile={(f, category = "original") => {
@@ -301,6 +332,18 @@ export default function Translator({ initialMode = 'editor' }) {
             fallbackModels={models}
             glossary={flatGlossary}
             onOpenGlossary={() => setViewMode('glossary')}
+          />
+        ) : viewMode === 'auto' ? (
+          <AutoTranslatePanel
+            files={autoFiles}
+            initialFileId={fileCategory === 'original' ? selectedFile?.name : null}
+            openFile={openAutoFile}
+            promptFor={() => prompt}
+            glossaryFor={() => flatGlossary}
+            ai={ai}
+            onRunningChange={setAutoRunning}
+            accent="blue"
+            disabledReason={!directoryHandle ? 'Önce bir çalışma klasörü seçin.' : autoFiles.length ? null : 'Klasörde İngilizce XML dosyası yok.'}
           />
         ) : viewMode === 'viewer' ? (
           <XmlViewer 

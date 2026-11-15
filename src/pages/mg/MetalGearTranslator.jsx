@@ -1,12 +1,14 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { BookOpen, Download } from 'lucide-react';
+import { BookOpen, Download, Wand2 } from 'lucide-react';
 import DarkMessiahFileBrowser from '../../components/darkmessiah/DarkMessiahFileBrowser';
 import DarkMessiahEditor from '../../components/darkmessiah/DarkMessiahEditor';
 import GamePathSection from '../../components/darkmessiah/GamePathSection';
 import MgPatchManager from '../../components/mg/MgPatchManager';
+import AutoTranslatePanel from '../../components/shared/AutoTranslatePanel';
 import GlossaryEditor from '../../components/GlossaryEditor';
 import AppHeader, { HeaderButton } from '../../components/shared/AppHeader';
+import GlobalSearch from '../../components/shared/GlobalSearch';
 import SettingsPage from '../../components/shared/SettingsPage';
 import AiSettingsSection from '../../components/shared/AiSettingsSection';
 import ReopenFolderBanner from '../../components/shared/ReopenFolderBanner';
@@ -37,8 +39,10 @@ export default function MetalGearTranslator() {
   const [sourceError, setSourceError] = useState(null);
   const [stats, setStats] = useState({});
   const [selectedFile, setSelectedFile] = useState(null);
+  const [searchTarget, setSearchTarget] = useState(null); // row id to show after a global search
   const [dirty, setDirty] = useState(false);
-  const [viewMode, setViewMode] = useState('patch'); // patch | editor | glossary
+  const [viewMode, setViewMode] = useState('patch'); // patch | editor | glossary | auto
+  const [autoRunning, setAutoRunning] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   const ai = useAiSettings({ promptKey: 'mgGeminiPrompt', defaultPrompt: DEFAULT_PROMPT });
@@ -80,7 +84,8 @@ export default function MetalGearTranslator() {
 
   const folder = useRememberedFolder(HANDLE_KEY, openWorkspace);
 
-  const confirmDiscard = () => !dirty || confirm('Kaydedilmemiş değişiklikler kaybolacak. Devam edilsin mi?');
+  const confirmDiscard = () => (!dirty || confirm('Kaydedilmemiş değişiklikler kaybolacak. Devam edilsin mi?'))
+    && (!autoRunning || confirm('Otomatik çeviri sürüyor. Durdurulsun mu? (O ana kadar çevrilenler kaydedildi.)'));
 
   const handleSelectDirectory = async () => {
     if (!confirmDiscard()) return;
@@ -96,7 +101,7 @@ export default function MetalGearTranslator() {
   const switchView = (mode) => {
     setSettingsOpen(false);
     if (mode === viewMode) return;
-    if (mode !== 'editor' && viewMode === 'editor' && !confirmDiscard()) return;
+    if (((mode !== 'editor' && viewMode === 'editor') || viewMode === 'auto') && !confirmDiscard()) return;
     if (mode !== 'editor') setDirty(false);
     setViewMode(mode);
   };
@@ -104,10 +109,22 @@ export default function MetalGearTranslator() {
   const handleSelectFile = (f) => {
     setSettingsOpen(false);
     if (f.id === selectedFile?.id && viewMode === 'editor') return;
-    if (viewMode === 'editor' && !confirmDiscard()) return;
+    if ((viewMode === 'editor' || viewMode === 'auto') && !confirmDiscard()) return;
     setDirty(false);
     setSelectedFile(f);
     setViewMode('editor');
+  };
+
+  // Global search result: open its file (asking about unsaved changes) and show the row.
+  const openSearchResult = (f, itemId) => {
+    setSettingsOpen(false);
+    if (f.id !== selectedFile?.id || viewMode !== 'editor') {
+      if ((viewMode === 'editor' || viewMode === 'auto') && !confirmDiscard()) return;
+      setDirty(false);
+      setSelectedFile(f);
+      setViewMode('editor');
+    }
+    setSearchTarget(itemId);
   };
 
   const editorSource = useMemo(() => (selectedFile && rootHandle && sources
@@ -157,16 +174,27 @@ export default function MetalGearTranslator() {
     setGlossariesMap((prev) => ({ ...prev, [fromName]: newFrom, [toName]: newTo }));
   };
 
-  const flatGlossary = useMemo(() => {
+  // Glossaries are kept per game by file name: "MG1_..." only for METAL GEAR, "MG2_..." only for
+  // METAL GEAR 2, any other name (e.g. Ana_Sozluk) for both games.
+  const mergeTerms = (names) => {
     const byKey = new Map();
-    for (const term of Object.values(glossariesMap).flat()) {
+    for (const term of names.flatMap((n) => glossariesMap[n] || [])) {
       const key = (term?.original || '').trim().toLowerCase();
       if (!key) continue;
       const prev = byKey.get(key);
       if (!prev || (!prev.translation?.trim() && term.translation?.trim())) byKey.set(key, term);
     }
     return [...byKey.values()];
-  }, [glossariesMap]);
+  };
+  const flatGlossary = useMemo(() => mergeTerms(Object.keys(glossariesMap)), [glossariesMap]); // eslint-disable-line react-hooks/exhaustive-deps
+  const glossaryByGame = useMemo(() => {
+    const names = Object.keys(glossariesMap);
+    return {
+      mg1: mergeTerms(names.filter((n) => !/^mg2_/i.test(n))),
+      mg2: mergeTerms(names.filter((n) => !/^mg1_/i.test(n))),
+    };
+  }, [glossariesMap]); // eslint-disable-line react-hooks/exhaustive-deps
+  const gameGlossary = selectedFile ? glossaryByGame[selectedFile.game] : flatGlossary;
 
   const toggleView = (mode) => switchView(viewMode === mode && !settingsOpen ? (selectedFile ? 'editor' : 'patch') : mode);
 
@@ -182,7 +210,14 @@ export default function MetalGearTranslator() {
         settingsOpen={settingsOpen}
         onToggleSettings={() => setSettingsOpen((o) => !o)}
       >
+        <GlobalSearch
+          files={files}
+          openFile={async (f) => ({ items: await createEditorSource(rootHandle, f, sources[f.game], {}).load() })}
+          onOpen={openSearchResult}
+          disabled={!rootHandle || !sources}
+        />
         <HeaderButton icon={Download} label="Yama" accent="red" active={viewMode === 'patch' && !settingsOpen} onClick={() => toggleView('patch')} />
+        <HeaderButton icon={Wand2} label="Otomatik" accent="red" active={viewMode === 'auto' && !settingsOpen} disabled={!rootHandle || !sources} title={rootHandle && sources ? 'Otomatik çeviri' : 'Önce çalışma klasörünü ve oyun konumunu ayarlayın'} onClick={() => toggleView('auto')} />
         <HeaderButton icon={BookOpen} label={`Sözlük (${flatGlossary.length})`} accent="red" active={viewMode === 'glossary' && !settingsOpen} disabled={!rootHandle} onClick={() => toggleView('glossary')} />
       </AppHeader>
 
@@ -228,6 +263,24 @@ export default function MetalGearTranslator() {
               onDeleteGlossary={handleDeleteGlossary}
               onSaveGlossary={handleSaveGlossary}
               onMoveTerm={handleMoveTerm}
+              allowImport
+            />
+          ) : viewMode === 'auto' && rootHandle && sources ? (
+            <AutoTranslatePanel
+              files={files}
+              groups={GROUPS}
+              stats={stats}
+              initialFileId={selectedFile?.id}
+              openFile={async (f) => {
+                const io = createEditorSource(rootHandle, f, sources[f.game], {});
+                return { items: await io.load(), save: io.save };
+              }}
+              promptFor={() => ai.prompt + MG_FORMAT_RULES}
+              glossaryFor={(f) => glossaryByGame[f.game]}
+              ai={ai}
+              onFileSaved={() => computeAllStats(rootHandle, sources, files).then(setStats)}
+              onRunningChange={setAutoRunning}
+              accent="red"
             />
           ) : viewMode === 'editor' && selectedFile && editorSource ? (
             <DarkMessiahEditor
@@ -238,9 +291,11 @@ export default function MetalGearTranslator() {
               prompt={ai.prompt}
               selectedModel={ai.model}
               fallbackModels={ai.models}
-              glossary={flatGlossary}
+              glossary={gameGlossary}
               onOpenGlossary={() => switchView('glossary')}
               onDirtyChange={setDirty}
+              targetId={searchTarget}
+              onTargetShown={() => setSearchTarget(null)}
               onSaved={(s) => setStats((prev) => ({ ...prev, [selectedFile.id]: s }))}
             />
           ) : (

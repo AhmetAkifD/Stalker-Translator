@@ -9,6 +9,7 @@ import { MGS1_GLOSSARIES } from '../../utils/mgs1/glossaryTerms';
 import AutoTranslatePanel from '../../components/shared/AutoTranslatePanel';
 import GlossaryEditor from '../../components/GlossaryEditor';
 import AppHeader, { HeaderButton } from '../../components/shared/AppHeader';
+import GlobalSearch from '../../components/shared/GlobalSearch';
 import SettingsPage from '../../components/shared/SettingsPage';
 import AiSettingsSection from '../../components/shared/AiSettingsSection';
 import ReopenFolderBanner from '../../components/shared/ReopenFolderBanner';
@@ -39,6 +40,7 @@ export default function MetalGearSolidTranslator() {
   const [sourceError, setSourceError] = useState(null);
   const [stats, setStats] = useState({});
   const [selectedFile, setSelectedFile] = useState(null);
+  const [searchTarget, setSearchTarget] = useState(null); // row id to show after a global search
   const [dirty, setDirty] = useState(false);
   const [viewMode, setViewMode] = useState('patch'); // patch | editor | glossary | auto
   const [autoRunning, setAutoRunning] = useState(false);
@@ -121,6 +123,18 @@ export default function MetalGearSolidTranslator() {
     setViewMode('editor');
   };
 
+  // Global search result: open its file (asking about unsaved changes) and show the row.
+  const openSearchResult = (f, itemId) => {
+    setSettingsOpen(false);
+    if (f.id !== selectedFile?.id || viewMode !== 'editor') {
+      if ((viewMode === 'editor' || viewMode === 'auto') && !confirmDiscard()) return;
+      setDirty(false);
+      setSelectedFile(f);
+      setViewMode('editor');
+    }
+    setSearchTarget(itemId);
+  };
+
   const editorSource = useMemo(() => (selectedFile && rootHandle && sources
     ? createEditorSource(rootHandle, selectedFile, sources.rows, formatFor(selectedFile))
     : null), [selectedFile, rootHandle, sources]);
@@ -195,6 +209,12 @@ export default function MetalGearSolidTranslator() {
         settingsOpen={settingsOpen}
         onToggleSettings={() => setSettingsOpen((o) => !o)}
       >
+        <GlobalSearch
+          files={files}
+          openFile={async (f) => ({ items: await createEditorSource(rootHandle, f, sources.rows, {}).load() })}
+          onOpen={openSearchResult}
+          disabled={!rootHandle || !sources}
+        />
         <HeaderButton icon={Download} label="Yama" accent="red" active={viewMode === 'patch' && !settingsOpen} onClick={() => toggleView('patch')} />
         <HeaderButton icon={Wand2} label="Otomatik" accent="red" active={viewMode === 'auto' && !settingsOpen} disabled={!rootHandle || !sources} title={rootHandle && sources ? 'Otomatik çeviri' : 'Önce çalışma klasörünü ve oyun konumunu ayarlayın'} onClick={() => toggleView('auto')} />
         <HeaderButton icon={BookOpen} label={`Sözlük (${flatGlossary.length})`} accent="red" active={viewMode === 'glossary' && !settingsOpen} disabled={!rootHandle} onClick={() => toggleView('glossary')} />
@@ -274,6 +294,8 @@ export default function MetalGearSolidTranslator() {
               glossary={flatGlossary}
               onOpenGlossary={() => switchView('glossary')}
               onDirtyChange={setDirty}
+              targetId={searchTarget}
+              onTargetShown={() => setSearchTarget(null)}
               onSaved={(s) => setStats((prev) => ({ ...prev, [selectedFile.id]: s }))}
             />
           ) : (

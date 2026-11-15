@@ -1,17 +1,20 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { BookOpen, Download } from 'lucide-react';
+import { BookOpen, Download, Wand2 } from 'lucide-react';
 import DarkMessiahFileBrowser from '../../components/darkmessiah/DarkMessiahFileBrowser';
 import DarkMessiahEditor from '../../components/darkmessiah/DarkMessiahEditor';
 import PatchManager from '../../components/darkmessiah/PatchManager';
 import GamePathSection from '../../components/darkmessiah/GamePathSection';
 import GlossaryEditor from '../../components/GlossaryEditor';
 import AppHeader, { HeaderButton } from '../../components/shared/AppHeader';
+import GlobalSearch from '../../components/shared/GlobalSearch';
 import SettingsPage from '../../components/shared/SettingsPage';
 import AiSettingsSection from '../../components/shared/AiSettingsSection';
 import { useAiSettings } from '../../hooks/useAiSettings';
 import { useGamePath } from '../../utils/darkmessiah/useGamePath';
-import { resolveResourceDir, loadManifest, computeStats, collectPatchFiles } from '../../utils/darkmessiah/workspace';
+import { resolveResourceDir, loadManifest, computeStats, collectPatchFiles, createDarkMessiahSource, GROUPS } from '../../utils/darkmessiah/workspace';
+import { DM_FORMAT_RULES } from '../../utils/darkmessiah/valveLocalization';
+import AutoTranslatePanel from '../../components/shared/AutoTranslatePanel';
 import { useRememberedFolder } from '../../hooks/useRememberedFolder';
 import ReopenFolderBanner from '../../components/shared/ReopenFolderBanner';
 import { initGlossarySystem, saveGlossary, deleteGlossary } from '../../utils/glossaryManager';
@@ -32,8 +35,10 @@ export default function DarkMessiahTranslator() {
   const [files, setFiles] = useState([]);
   const [stats, setStats] = useState({});
   const [selectedFile, setSelectedFile] = useState(null);
+  const [searchTarget, setSearchTarget] = useState(null); // row id to show after a global search
   const [dirty, setDirty] = useState(false);
-  const [viewMode, setViewMode] = useState('patch'); // patch | editor | glossary
+  const [viewMode, setViewMode] = useState('patch'); // patch | editor | glossary | auto
+  const [autoRunning, setAutoRunning] = useState(false);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const ai = useAiSettings({ promptKey: 'dmGeminiPrompt', defaultPrompt: DEFAULT_PROMPT });
@@ -69,7 +74,8 @@ export default function DarkMessiahTranslator() {
 
   const folder = useRememberedFolder(HANDLE_KEY, openWorkspace);
 
-  const confirmDiscard = () => !dirty || confirm('Kaydedilmemiş değişiklikler kaybolacak. Devam edilsin mi?');
+  const confirmDiscard = () => (!dirty || confirm('Kaydedilmemiş değişiklikler kaybolacak. Devam edilsin mi?'))
+    && (!autoRunning || confirm('Otomatik çeviri sürüyor. Durdurulsun mu? (O ana kadar çevrilenler kaydedildi.)'));
 
   const handleSelectDirectory = async () => {
     if (!confirmDiscard()) return;
@@ -85,7 +91,7 @@ export default function DarkMessiahTranslator() {
   const switchView = (mode) => {
     setSettingsOpen(false);
     if (mode === viewMode) return;
-    if (mode !== 'editor' && viewMode === 'editor' && !confirmDiscard()) return;
+    if (((mode !== 'editor' && viewMode === 'editor') || viewMode === 'auto') && !confirmDiscard()) return;
     if (mode !== 'editor') setDirty(false);
     setViewMode(mode);
   };
@@ -93,10 +99,22 @@ export default function DarkMessiahTranslator() {
   const handleSelectFile = (f) => {
     setSettingsOpen(false);
     if (f.id === selectedFile?.id && viewMode === 'editor') return;
-    if (viewMode === 'editor' && !confirmDiscard()) return;
+    if ((viewMode === 'editor' || viewMode === 'auto') && !confirmDiscard()) return;
     setDirty(false);
     setSelectedFile(f);
     setViewMode('editor');
+  };
+
+  // Global search result: open its file (asking about unsaved changes) and show the row.
+  const openSearchResult = (f, itemId) => {
+    setSettingsOpen(false);
+    if (f.id !== selectedFile?.id || viewMode !== 'editor') {
+      if ((viewMode === 'editor' || viewMode === 'auto') && !confirmDiscard()) return;
+      setDirty(false);
+      setSelectedFile(f);
+      setViewMode('editor');
+    }
+    setSearchTarget(itemId);
   };
 
   const progress = useMemo(() => Object.values(stats).reduce(
@@ -167,7 +185,14 @@ export default function DarkMessiahTranslator() {
         settingsOpen={settingsOpen}
         onToggleSettings={() => setSettingsOpen((o) => !o)}
       >
+        <GlobalSearch
+          files={files}
+          openFile={async (f) => ({ items: await createDarkMessiahSource(resource.resourceDir, f).load() })}
+          onOpen={openSearchResult}
+          disabled={!resource}
+        />
         <HeaderButton icon={Download} label="Yama" accent="red" active={viewMode === 'patch' && !settingsOpen} onClick={() => toggleView('patch')} />
+        <HeaderButton icon={Wand2} label="Otomatik" accent="red" active={viewMode === 'auto' && !settingsOpen} disabled={!resource} title={resource ? 'Otomatik çeviri' : 'Önce çalışma klasörünü açın'} onClick={() => toggleView('auto')} />
         <HeaderButton icon={BookOpen} label={`Sözlük (${flatGlossary.length})`} accent="red" active={viewMode === 'glossary' && !settingsOpen} disabled={!rootHandle} onClick={() => toggleView('glossary')} />
       </AppHeader>
 
@@ -208,6 +233,23 @@ export default function DarkMessiahTranslator() {
               onSaveGlossary={handleSaveGlossary}
               onMoveTerm={handleMoveTerm}
             />
+          ) : viewMode === 'auto' && resource ? (
+            <AutoTranslatePanel
+              files={files}
+              groups={GROUPS}
+              stats={stats}
+              initialFileId={selectedFile?.id}
+              openFile={async (f) => {
+                const io = createDarkMessiahSource(resource.resourceDir, f);
+                return { items: await io.load(), save: io.save };
+              }}
+              promptFor={() => prompt + DM_FORMAT_RULES}
+              glossaryFor={() => flatGlossary}
+              ai={ai}
+              onFileSaved={(f, s) => setStats((prev) => ({ ...prev, [f.id]: s }))}
+              onRunningChange={setAutoRunning}
+              accent="red"
+            />
           ) : viewMode === 'editor' && selectedFile && resource ? (
             <DarkMessiahEditor
               file={selectedFile}
@@ -220,6 +262,8 @@ export default function DarkMessiahTranslator() {
               glossary={flatGlossary}
               onOpenGlossary={() => switchView('glossary')}
               onDirtyChange={setDirty}
+              targetId={searchTarget}
+              onTargetShown={() => setSearchTarget(null)}
               onSaved={(s) => setStats((prev) => ({ ...prev, [selectedFile.id]: s }))}
             />
           ) : (
