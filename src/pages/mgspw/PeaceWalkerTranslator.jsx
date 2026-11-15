@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { BookOpen, Download, Wand2 } from 'lucide-react';
 import DarkMessiahFileBrowser from '../../components/darkmessiah/DarkMessiahFileBrowser';
@@ -8,6 +8,7 @@ import PwPatchManager from '../../components/mgspw/PwPatchManager';
 import AutoTranslatePanel from '../../components/shared/AutoTranslatePanel';
 import GlossaryEditor from '../../components/GlossaryEditor';
 import AppHeader, { HeaderButton } from '../../components/shared/AppHeader';
+import GlobalSearch from '../../components/shared/GlobalSearch';
 import SettingsPage from '../../components/shared/SettingsPage';
 import AiSettingsSection from '../../components/shared/AiSettingsSection';
 import ReopenFolderBanner from '../../components/shared/ReopenFolderBanner';
@@ -16,7 +17,7 @@ import { useRememberedFolder } from '../../hooks/useRememberedFolder';
 import { useGamePath } from '../../utils/darkmessiah/useGamePath';
 import * as pwApi from '../../utils/mgspw/gameApi';
 import { PW_FORMAT_RULES, checkPwFormatting } from '../../utils/mgspw/pwText';
-import { GROUPS, loadSources, buildFiles, computeAllStats, createEditorSource, collectPatch } from '../../utils/mgspw/workspace';
+import { GROUPS, loadSources, buildFiles, computeAllStats, computeCopyNumbers, createEditorSource, collectPatch } from '../../utils/mgspw/workspace';
 import { initGlossarySystem, saveGlossary, deleteGlossary } from '../../utils/glossaryManager';
 
 const HANDLE_KEY = 'mgspw-workspace';
@@ -39,7 +40,11 @@ export default function PeaceWalkerTranslator() {
   const [sourceError, setSourceError] = useState(null);
   const [sourceLoading, setSourceLoading] = useState(false);
   const [stats, setStats] = useState({});
+  const [copyNums, setCopyNums] = useState(new Map()); // row id -> copy number (numbered copies)
+  const copyNumsRef = useRef(copyNums);
+  copyNumsRef.current = copyNums;
   const [selectedFile, setSelectedFile] = useState(null);
+  const [searchTarget, setSearchTarget] = useState(null); // row id to show after a global search
   const [dirty, setDirty] = useState(false);
   const [viewMode, setViewMode] = useState('patch'); // patch | editor | glossary | auto
   const [autoRunning, setAutoRunning] = useState(false);
@@ -72,6 +77,7 @@ export default function PeaceWalkerTranslator() {
     if (!rootHandle || !sources) { setStats({}); return; }
     let cancelled = false;
     computeAllStats(rootHandle, sources, files).then((s) => { if (!cancelled) setStats(s); });
+    computeCopyNumbers(rootHandle, sources).then((m) => { if (!cancelled) setCopyNums(m); });
     return () => { cancelled = true; };
   }, [rootHandle, sources, files]);
 
@@ -118,8 +124,20 @@ export default function PeaceWalkerTranslator() {
     setViewMode('editor');
   };
 
+  // Global search result: open its file (asking about unsaved changes) and show the row.
+  const openSearchResult = (f, itemId) => {
+    setSettingsOpen(false);
+    if (f.id !== selectedFile?.id || viewMode !== 'editor') {
+      if ((viewMode === 'editor' || viewMode === 'auto') && !confirmDiscard()) return;
+      setDirty(false);
+      setSelectedFile(f);
+      setViewMode('editor');
+    }
+    setSearchTarget(itemId);
+  };
+
   const editorSource = useMemo(() => (selectedFile && rootHandle && sources
-    ? createEditorSource(rootHandle, selectedFile, allRows[selectedFile.key], { formatRules: PW_FORMAT_RULES, check: checkPwFormatting })
+    ? createEditorSource(rootHandle, selectedFile, allRows[selectedFile.key], { formatRules: PW_FORMAT_RULES, check: checkPwFormatting, copyNumbers: { get: (id) => copyNumsRef.current.get(id) } })
     : null), [selectedFile, rootHandle, sources, allRows]);
 
   const progress = useMemo(() => Object.values(stats).reduce(
@@ -193,6 +211,12 @@ export default function PeaceWalkerTranslator() {
         settingsOpen={settingsOpen}
         onToggleSettings={() => setSettingsOpen((o) => !o)}
       >
+        <GlobalSearch
+          files={files}
+          openFile={async (f) => ({ items: await createEditorSource(rootHandle, f, allRows[f.key], { copyNumbers: { get: (id) => copyNumsRef.current.get(id) } }).load() })}
+          onOpen={openSearchResult}
+          disabled={!rootHandle || !sources}
+        />
         <HeaderButton icon={Download} label="Yama" accent="red" active={viewMode === 'patch' && !settingsOpen} onClick={() => toggleView('patch')} />
         <HeaderButton icon={Wand2} label="Otomatik" accent="red" active={viewMode === 'auto' && !settingsOpen} disabled={!rootHandle || !sources} title={rootHandle && sources ? 'Otomatik çeviri' : 'Önce çalışma klasörünü ve oyun konumunu ayarlayın'} onClick={() => toggleView('auto')} />
         <HeaderButton icon={BookOpen} label={`Sözlük (${glossary.length})`} accent="red" active={viewMode === 'glossary' && !settingsOpen} disabled={!rootHandle} onClick={() => toggleView('glossary')} />
@@ -271,7 +295,9 @@ export default function PeaceWalkerTranslator() {
               glossary={glossary}
               onOpenGlossary={() => switchView('glossary')}
               onDirtyChange={setDirty}
-              onSaved={(s) => setStats((prev) => ({ ...prev, [selectedFile.id]: s }))}
+              targetId={searchTarget}
+              onTargetShown={() => setSearchTarget(null)}
+              onSaved={(s) => { setStats((prev) => ({ ...prev, [selectedFile.id]: s })); computeCopyNumbers(rootHandle, sources).then(setCopyNums); }}
             />
           ) : (
             <PwPatchManager
@@ -281,7 +307,7 @@ export default function PeaceWalkerTranslator() {
               sourceError={sourceError}
               sourceLoading={sourceLoading}
               onOpenSettings={() => setSettingsOpen(true)}
-              collectPatch={() => collectPatch(rootHandle, sources)}
+              collectPatch={(numbered) => collectPatch(rootHandle, sources, numbered)}
             />
           )}
         </main>

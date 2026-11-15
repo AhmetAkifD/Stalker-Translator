@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { getStatus, installPatch, uninstallPatch } from '../../utils/mgspw/gameApi';
-import { GROUPS } from '../../utils/mgspw/workspace';
+import { GROUPS, COPY_LIST_FILE } from '../../utils/mgspw/workspace';
 import { Download, Trash2, Loader2, CheckCircle2, XCircle, RefreshCw, AlertTriangle, Gamepad2, Info, Settings } from 'lucide-react';
 
 // `game` comes from useGamePath(); `collectPatch()` returns { story: [{ id, text }], items: [...], help: [...] }.
@@ -9,6 +9,8 @@ export default function PwPatchManager({ hasWorkspace, collectPatch, progress, g
   const [status, setStatus] = useState(null);
   const [busy, setBusy] = useState('');
   const [message, setMessage] = useState(null); // { type, text }
+  const [numbered, setNumbered] = useState(() => { try { return localStorage.getItem('mgspw_numbered_copies') === '1'; } catch { return false; } });
+  const toggleNumbered = (v) => { setNumbered(v); try { localStorage.setItem('mgspw_numbered_copies', v ? '1' : '0'); } catch { /* ignore */ } };
 
   const refresh = useCallback(async () => {
     if (!validation?.ok) { setStatus(null); return; }
@@ -36,15 +38,13 @@ export default function PwPatchManager({ hasWorkspace, collectPatch, progress, g
   };
 
   const handleInstall = () => run('install', async () => {
-    const patch = await collectPatch();
+    const patch = await collectPatch(numbered);
     const total = Object.values(patch).reduce((s, rows) => s + rows.length, 0);
     if (total === 0) throw new Error('Çalışma klasöründe henüz kaydedilmiş Türkçe satır yok.');
     const res = await installPatch(validation.root, patch);
     const parts = Object.entries(res.files).map(([k, r]) => `${GROUPS[k]?.title || k}: ${r.rows} satır`);
-    const pixel = Object.values(res.files).reduce((s, r) => s + r.pixelRows, 0);
-    let text = `Yama kuruldu. ${parts.join(' · ')}.`;
-    if (pixel) text += ` ${pixel} büyük harfli satırda Türkçe harfler menü fontuna göre yazıldı.`;
-    return text + ' Başlatıcıda dili "Português (Brasil)" seçin.';
+    const note = numbered ? ` Kopya satırlar numaralı kuruldu; liste çalışma klasöründe: ${COPY_LIST_FILE}.` : '';
+    return `Yama kuruldu. ${parts.join(' · ')}.${note} Başlatıcıda dili "Português (Brasil)" seçin.`;
   });
 
   const handleUninstall = () => {
@@ -133,6 +133,15 @@ export default function PwPatchManager({ hasWorkspace, collectPatch, progress, g
             </div>
           )}
 
+          <label className="mb-4 flex items-start gap-2 text-sm text-gray-700 cursor-pointer">
+            <input type="checkbox" checked={numbered} onChange={(e) => toggleNumbered(e.target.checked)} className="mt-0.5 accent-red-600" />
+            <span>
+              <b>Kopyaları numaralı kur</b> (test için): aynı İngilizce metnin otomatik kopyalanan çevirileri oyuna "TAMAM 1", "TAMAM 2" diye yazılır.
+              Böylece alanına sığmayan kopya bulunur; numarası düzenleyicide "kopya #2" etiketiyle ve genel aramada görünür.
+              Liste <span className="font-mono">{COPY_LIST_FILE}</span> dosyasına kaydedilir. İşareti kaldırıp yeniden kurunca numaralar kalkar.
+            </span>
+          </label>
+
           <div className="flex flex-wrap gap-3">
             <button
               onClick={handleInstall}
@@ -164,7 +173,7 @@ export default function PwPatchManager({ hasWorkspace, collectPatch, progress, g
           <div className="flex items-center gap-2 font-bold text-gray-800"><Info size={16} /> Nasıl çalışır?</div>
           <p>Oyunun PC sürümüne eklenen <b>Brezilya Portekizcesi</b> metinleri <span className="font-mono">mgspw\EXLANG\Text</span> klasöründedir. Yama Türkçeyi bu dosyalara yazar; çevrilmemiş satırlar Portekizce kalır. <b>Başlatıcıda oyun dilini "Português (Brasil)" seçin.</b></p>
           <p>İngilizce metinler oyunun <span className="font-mono">MLG</span> arşivlerinden (STAGEDAT, SLOT.DAT) okunur; bu arşivlere dokunulmaz.</p>
-          <p>Yama ayrıca fontlara Türkçe harf ekler: <span className="font-mono">FONT</span> klasöründeki iki fonta <b>ğ Ğ ş Ş ı İ</b>, <span className="font-mono">Text</span> klasöründeki büyük harf menü fontuna <b>Ğ Ş Ç Ü İ Ö</b>. Büyük harf menü fontu UTF-8 tanımadığı için, tamamı büyük harfle yazılmış satırlarda bu harfler otomatik olarak oyunun özel koduna çevrilir.</p>
+          <p>Yama ayrıca fontlara Türkçe harf ekler: <span className="font-mono">FONT</span> klasöründeki iki fonta <b>ğ Ğ ş Ş ı İ</b>, <span className="font-mono">Text</span> klasöründeki köşeli başlık fontlarına (MOTHER BASE, görev hazırlama, ana menü…) <b>Ğ Ş İ Ç Ö Ü</b>. Köşeli fontlar yalnız düz ASCII okuduğu için bu altı büyük harf oyun dosyasına, oyunun hiç göstermediği <span className="font-mono">_ ^ {'{'} {'}'} | \</span> karakterleri olarak yazılır ve iki font türü de bunları Türkçe harf olarak çizer. Bu yüzden çeviride bu karakterler kullanılmamalı; köşeli fontta küçük harf görünmez, büyük harfli satırları büyük harfle yazın.</p>
           <p>İlk kurulumda orijinal dosyalar <span className="font-mono">turkce_yama\yedek</span> klasörüne kopyalanır; "Yamayı Kaldır" bunları geri koyar. Steam'in "Oyun dosyalarını doğrula" özelliği de orijinal dosyaları geri getirir.</p>
         </section>
       </div>

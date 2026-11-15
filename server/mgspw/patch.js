@@ -5,7 +5,9 @@
 // "Português (Brasil)" selected in the launcher. Changed files:
 //   EXLANG/Text/{0077040c,00c7f1dc,00c7f1dd}.olang  - Turkish texts
 //   FONT/{0007ccd8,000ebbe8}.xpr                     - ğ Ğ ş Ş ı İ for the normal fonts
-//   Text/{0024e502,005302d4,...}.txp                 - Ğ Ş Ç Ü İ Ö for the ALL-CAPS menu font
+//   Text/{0024e502,005302d4,...}.txp                 - Ğ Ş İ Ç Ö Ü for the blocky pixel fonts
+// The six Turkish capitals are written as the ASCII characters _ \ } { ^ | (see pwText.js), which
+// both kinds of fonts draw as the Turkish letters after the font patch.
 // Originals are copied to <game>/turkce_yama/yedek/ on the first install and put back by "uninstall".
 import fs from 'node:fs';
 import path from 'node:path';
@@ -128,19 +130,16 @@ export function install(root, input) {
     const { rel, original, table } = textTable(p, info, key);
     const byId = new Map(rbxEntries(table).filter((e) => e.lang === LANG.es && e.text).map((e) => [rowId(key, e), e]));
     const replace = new Map();
-    let pixel = 0;
     for (const t of list) {
       const e = byId.get(t?.id);
       if (!e || typeof t.text !== 'string' || !t.text.trim() || !isTranslatablePw(e.text)) continue;
-      const enc = encodeForGame(t.text);
-      if (enc !== t.text.replace(/\r\n/g, '\n')) pixel++;
-      replace.set(e.rec, enc);
+      replace.set(e.rec, encodeForGame(t.text));
     }
     if (replace.size === 0) continue;
     const out = crypt(rebuildRbx(table, replace), nameHash(path.basename(rel)));
     writeFile(p, info, rel, original, out);
     info.rows[key] = replace.size;
-    result[key] = { rows: replace.size, pixelRows: pixel };
+    result[key] = { rows: replace.size };
   }
   if (Object.keys(result).length === 0) throw new Error('Kaydedilmiş Türkçe satır yok.');
 

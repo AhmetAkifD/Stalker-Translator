@@ -1,37 +1,54 @@
 // PEACE WALKER text rules, shared by the page (checks, AI prompt) and the local patch service (install).
 //
 // The game draws text with two kinds of fonts:
-//  - mixed-case text (dialogue, descriptions, most menus): UTF-8, any Turkish letter works once the
-//    FONT/*.xpr files have ğ Ğ ş Ş ı İ (added by the installer)
-//  - the blocky ALL-CAPS menu font (title menu, ...): it does not understand UTF-8; accented letters
-//    are written as the byte 0x1F followed by a code. The installer redraws six of those cells, so
-//    Ğ Ş Ç Ü İ Ö are written as the escapes below. Text without lowercase letters is treated as menu
-//    font text (the menu font has no lowercase letters at all).
+//  - the normal fonts (FONT/*.xpr): UTF-8, used for dialogue, descriptions and most menus
+//  - blocky pixel fonts (Text/*.txp atlases): headings such as MOTHER BASE, the title menu, mission
+//    preparation lists. They read plain ASCII only: UTF-8 letters are skipped, and the lowercase slots
+//    hold accented capitals (the Portuguese file writes "OPÇÕES" as "OPf*O~O*ES").
+// Which font draws a line is decided by the game's screen layouts, so the patch writes the six Turkish
+// capitals as ASCII characters the game never shows, and both kinds of fonts draw those characters
+// as the Turkish letters (the installer patches the fonts):
+//   Ğ -> _   Ş -> \   İ -> }   Ç -> {   Ö -> ^   Ü -> |
+// (picked by in-game tests: the pixel fonts keep the metrics of the original glyphs, e.g. } is as narrow
+// as I; @ and ` are placed oddly)
+// The lowercase Turkish letters (ç ğ ı ö ş ü) are plain UTF-8: only the normal fonts have lowercase.
 
 // <C=FF4040> colour, <I=MOVE> button icon, $1 value, %d %s %02d numbers/strings, [total_play_time] placeholders
 const CODE_RE = /<[^<>\n]{1,40}>|\$\d|%[0-9]*[sdfx]|\[[a-z_]+\]/g;
 
-export const PIXEL_FONT_ESCAPES = { 'Ğ': '\x1fg', 'Ş': '\x1fi', 'Ç': '\x1fn', 'Ü': '\x1fk', 'İ': '\x1fl', 'Ö': '\x1fm' };
+export const GAME_LETTERS = { 'Ğ': '_', 'Ş': '\\', 'İ': '}', 'Ç': '{', 'Ö': '^', 'Ü': '|' };
+const RESERVED = new Set(Object.values(GAME_LETTERS));
 
 const stripCodes = (s) => s.replace(CODE_RE, ' ');
 
-// True when the text would be drawn with the ALL-CAPS menu font (letters, none lowercase).
+// Letters, none lowercase.
 export const isPixelFontText = (s) => {
   const t = stripCodes(s);
   return /\p{L}/u.test(t) && !/\p{Ll}/u.test(t);
 };
 
+// Portuguese line written in the pixel font code (lowercase letters = accented capitals), e.g.
+// "SELEf*A~A*O DE MISS*O~O*ES". Such a line is certainly drawn with a pixel font.
+export const isPixelCoded = (pt) => {
+  const t = stripCodes(pt);
+  if (!/[A-Z]/.test(t) || /[^\x00-\x7f]/.test(t) || /[a-z]{2}/.test(t)) return false;
+  if (/\*[A-Z]~[A-Z]\*/.test(t)) return true;
+  // words with a lowercase letter: only codes of Portuguese accents (À Á Â Ã Ç É Ê Í Ó Ô Ú), among 2+ capitals
+  const words = t.split(/[^A-Za-z]+/).filter((w) => /[a-z]/.test(w));
+  return words.length > 0 && words.every((w) => /^[A-Zabcefhilpqt]+$/.test(w) && (w.match(/[A-Z]/g) || []).length >= 2);
+};
+
+const PIXEL_LOWER = 'ÀÁÂÄÃÇÈÉÊËÌÍÎÏÒÓÔÖÙÚÛÜYŸŒß';
+// Readable form of a pixel-coded Portuguese line ("OPf*O~O*ES" -> "OPÇÕES").
+export function decodePixelText(pt) {
+  if (!isPixelCoded(pt)) return pt;
+  return pt.replace(/\*([AO])~\1\*/g, (_, c) => (c === 'A' ? 'Ã' : 'Õ'))
+    .replace(new RegExp(`${CODE_RE.source}|[a-z{]`, 'g'), (m) => (m.length > 1 ? m : m === '{' ? 'Ñ' : PIXEL_LOWER[m.charCodeAt(0) - 97]));
+}
+
 // Text as written into the game file.
 export function encodeForGame(text) {
-  const clean = text.replace(/\r\n/g, '\n');
-  if (!isPixelFontText(clean)) return clean;
-  let out = '';
-  let lastIndex = 0;
-  for (const m of clean.matchAll(CODE_RE)) {
-    out += [...clean.slice(lastIndex, m.index)].map((c) => PIXEL_FONT_ESCAPES[c] || c).join('') + m[0];
-    lastIndex = m.index + m[0].length;
-  }
-  return out + [...clean.slice(lastIndex)].map((c) => PIXEL_FONT_ESCAPES[c] || c).join('');
+  return [...text.replace(/\r\n/g, '\n')].map((c) => GAME_LETTERS[c] || c).join('');
 }
 
 // Rows worth translating: Portuguese text with letters (not empty, not a number, not an unused
@@ -44,10 +61,11 @@ const countCodes = (s) => {
   return m;
 };
 
-// Menu font letters: A-Z, digits, punctuation and the six Turkish capitals.
-const PIXEL_OK = /^[\x20-\x5f\x7b-\x7e\nĞŞÇÜİÖ]*$/;
+// What the pixel fonts can show: capitals, digits, punctuation and the six Turkish capitals.
+const PIXEL_OK = /^[\x20-\x3f\x41-\x5a\x5b\x5d\nĞŞÇÜİÖ]$/;
 
-export function checkPwFormatting(original, translation) {
+// `item` (optional) is the editor row; its Portuguese text tells whether the line is a pixel font line.
+export function checkPwFormatting(original, translation, item) {
   if (!translation.trim()) return [];
   const problems = [];
   const a = countCodes(original);
@@ -58,9 +76,16 @@ export function checkPwFormatting(original, translation) {
   if (extra.length) problems.push(`Fazla kod: ${extra.join(' ')}`);
   const lines = (s) => s.split('\n').length;
   if (lines(translation) > lines(original) + 2) problems.push('Satır sayısı İngilizceden çok fazla');
-  if (isPixelFontText(translation)) {
-    const bad = [...new Set([...stripCodes(translation)].filter((c) => !PIXEL_OK.test(c)))];
-    if (bad.length) problems.push(`Büyük harf menü fontunda olmayan karakter: ${bad.join(' ')}`);
+  const text = stripCodes(translation);
+  const reserved = [...new Set([...text].filter((c) => RESERVED.has(c)))];
+  if (reserved.length) problems.push(`Oyunda Türkçe harf olarak görünen karakter: ${reserved.join(' ')}`);
+  const pixel = item?.pt && isPixelCoded(item.pt);
+  if ((pixel || isPixelFontText(original)) && /\p{Ll}/u.test(text)) {
+    problems.push(pixel ? 'Bu satır köşeli büyük harf fontuyla çiziliyor: küçük harf yazılamaz' : 'Orijinal tamamı büyük harf: köşeli fontla çizilebilir, büyük harf yazın');
+  }
+  if (pixel || isPixelFontText(translation)) {
+    const bad = [...new Set([...text].filter((c) => !PIXEL_OK.test(c) && !/\p{Ll}/u.test(c) && !RESERVED.has(c)))];
+    if (bad.length) problems.push(`Köşeli fontta görünmeyen karakter: ${bad.join(' ')}`);
   }
   return problems;
 }
@@ -70,5 +95,7 @@ export const PW_FORMAT_RULES = `
 FORMATTING RULES (very important):
 - Keep every code exactly as written: colour tags such as <C=FF4040> ... <C=FFFFFF>, button icons such as <I=MOVE> <I=DEC> <I=CAN>, value placeholders $1 $2 $3, %d %s %02d, and bracket placeholders such as [total_play_time].
 - Keep line breaks (\\n) where the original has them; menu items, item names and button labels must stay short.
-- If the English text is written in CAPITAL LETTERS (menus, titles, mission names), write the Turkish in CAPITAL LETTERS too, using İ for i (e.g. "YENİ OYUN", "AYARLAR").
-- Do not translate names: Snake, Big Boss, Miller (Kaz), Paz, Chico, Huey, Strangelove, Amanda, Cécile, Coldman, Gálvez, Mother Base, MSF, Militaires Sans Frontières, Peace Walker, Metal Gear ZEKE, CIA, KGB, Costa Rica, Nicaragua.`;
+- If the English text is written in CAPITAL LETTERS (menus, titles, mission names), write the Turkish in CAPITAL LETTERS too, using İ for i (e.g. "YENİ OYUN", "AYARLAR"). Capital-letter lines must not contain lowercase letters or accented letters other than Ç Ğ İ Ö Ş Ü.
+- Do not use the characters _ ^ { } | \\ in the translation.
+- Do not translate names: Snake, Big Boss, Miller (Kaz), Paz, Chico, Huey, Strangelove, Amanda, Cécile, Coldman, Gálvez, Mother Base, MSF, Militaires Sans Frontières, Peace Walker, Metal Gear ZEKE, CIA, KGB, Costa Rica, Nicaragua.
+- Characters sometimes use words or phrases from languages other than English inside an English sentence (e.g. Spanish "Señor", "amigo", "¿Qué?", Russian "Da", French "Mon Dieu"). Do NOT translate those foreign words: keep them exactly as written (same spelling and accents) and place them at the natural position in the Turkish sentence. Translate only the English parts.`;
