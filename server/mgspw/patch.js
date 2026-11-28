@@ -6,6 +6,11 @@
 //   EXLANG/Text/{0077040c,00c7f1dc,00c7f1dd}.olang  - Turkish texts
 //   FONT/{0007ccd8,000ebbe8}.xpr                     - ğ Ğ ş Ş ı İ for the normal fonts
 //   Text/{0024e502,005302d4,...}.txp                 - Ğ Ş İ Ç Ö Ü for the blocky pixel fonts
+//   MLG/Text/*.olang                                 - the few texts the Portuguese files lack: the game
+//                                                      shows their Spanish slot (rewritten in place)
+//   EXLANG/disc0_rel/002aba34.DAT                    - in-mission radio lines (radio.js; changed entries
+//                                                      are written over their own blocks)
+//   EXLANG/disc0_rel/0076531d.DAT                    - briefing and cassette tape subtitles (tapes.js)
 // The six Turkish capitals are written as the ASCII characters _ \ } { ^ | (see pwText.js), which
 // both kinds of fonts draw as the Turkish letters after the font patch.
 // Originals are copied to <game>/turkce_yama/yedek/ on the first install and put back by "uninstall".
@@ -17,6 +22,8 @@ import { parseRbx, rbxEntries, rebuildRbx, LANG } from './rbx.js';
 import { englishTexts } from './archives.js';
 import { patchXprFont, patchMenuTxp } from './fonts.js';
 import { encodeForGame, isTranslatablePw } from '../../src/utils/mgspw/pwText.js';
+import { readRadioSource, installRadio, radioStatus, uninstallRadio } from './radio.js';
+import { TAPES_REL, readTapeRows, patchTapes } from './tapes.js';
 
 export const PATCH_DIR = 'turkce_yama';
 const INFO_FILE = 'turkce_yama.json';
@@ -41,6 +48,23 @@ export const gamePaths = (root) => ({
   info: path.join(root, PATCH_DIR, INFO_FILE),
   backup: (rel) => path.join(root, PATCH_DIR, 'yedek', ...rel.split('/')),
 });
+
+// Multi-language text files (mgspw/MLG/Text): messages missing from the Portuguese files are shown from
+// their Spanish slot, so those rows are translated there.
+const mlgTextFiles = (root) => fs.readdirSync(path.join(root, 'mgspw', 'MLG', 'Text')).filter((f) => /\.olang$/i.test(f)).sort().map((f) => `mgspw/MLG/Text/${f}`);
+const msgKey = (e) => `${e.group.toString(16)}:${e.msg.toString(16)}:${e.n}`;
+const mlgRowId = (rel, e) => `mlg:${path.basename(rel, '.olang')}:${msgKey(e)}`;
+
+function exlangKeys(p, info) {
+  const keys = new Set();
+  for (const key of Object.keys(TEXT_FILES)) for (const e of rbxEntries(textTable(p, info, key).table)) if (e.lang === LANG.es) keys.add(msgKey(e));
+  return keys;
+}
+
+function mlgTable(p, info, rel) {
+  const original = loadOriginal(p, info, rel);
+  return { original, table: parseRbx(crypt(original.bytes, nameHash(path.basename(rel)))) };
+}
 
 export const requiredFiles = () => [...Object.values(TEXT_FILES).map((f) => f.rel), ...FONT_FILES, ...MENU_FONT_FILES];
 
@@ -82,10 +106,22 @@ export function readSource(root) {
     files[key] = rbxEntries(table)
       .filter((e) => e.lang === LANG.es && e.text)
       .map((e) => {
-        const en = english.get(`${e.group.toString(16)}:${e.msg.toString(16)}:${e.n}`) || '';
+        const en = english.get(msgKey(e)) || '';
         return { id: rowId(key, e), group: e.group.toString(16), msg: e.msg.toString(16), en, pt: e.text, translatable: isTranslatablePw(e.text) };
       });
   }
+  const known = exlangKeys(p, info);
+  files.mlg = [];
+  for (const rel of mlgTextFiles(root)) {
+    const entries = rbxEntries(mlgTable(p, info, rel).table);
+    const en = new Map(entries.filter((e) => e.lang === LANG.en).map((e) => [msgKey(e), e.text]));
+    for (const e of entries) {
+      if (e.lang !== LANG.es || !e.text || known.has(msgKey(e))) continue;
+      files.mlg.push({ id: mlgRowId(rel, e), group: e.group.toString(16), msg: e.msg.toString(16), en: en.get(msgKey(e)) || '', pt: e.text, translatable: isTranslatablePw(e.text), spanish: true });
+    }
+  }
+  files.radio = readRadioSource(root, info);
+  files.tapes = readTapeRows(loadOriginal(p, info, TAPES_REL).bytes);
   return { files };
 }
 
@@ -93,19 +129,25 @@ export function status(root) {
   const p = gamePaths(root);
   const info = readInfo(p);
   const files = {};
-  for (const rel of requiredFiles()) {
+  for (const rel of new Set([...requiredFiles(), ...Object.keys(info?.files || {})])) {
     const mine = info?.files?.[rel];
-    const hash = sha1(fs.readFileSync(abs(root, rel)));
+    let hash = null;
+    try { hash = sha1(fs.readFileSync(abs(root, rel))); } catch { /* missing */ }
     files[rel] = { installed: !!mine && hash === mine.installedHash, replaced: !!mine && hash !== mine.installedHash };
   }
   const text = {};
   for (const [key, f] of Object.entries(TEXT_FILES)) text[key] = { ...files[f.rel], rows: info?.rows?.[key] || 0 };
+  const mlgFiles = Object.keys(files).filter((rel) => rel.startsWith('mgspw/MLG/Text/'));
+  text.mlg = { installed: mlgFiles.some((rel) => files[rel].installed), replaced: mlgFiles.some((rel) => files[rel].replaced), rows: info?.rows?.mlg || 0 };
+  const radio = radioStatus(root, info);
+  text.radio = { ...radio, rows: info?.rows?.radio || 0 };
+  text.tapes = { ...(files[TAPES_REL] || { installed: false, replaced: false }), rows: info?.rows?.tapes || 0 };
   return {
     installedAt: info?.installedAt || null,
     text,
     fontsInstalled: [...FONT_FILES, ...MENU_FONT_FILES].every((rel) => files[rel].installed),
-    installed: Object.values(files).some((f) => f.installed),
-    replaced: Object.values(files).some((f) => f.replaced),
+    installed: Object.values(files).some((f) => f.installed) || radio.installed,
+    replaced: Object.values(files).some((f) => f.replaced) || radio.replaced,
   };
 }
 
@@ -141,6 +183,49 @@ export function install(root, input) {
     info.rows[key] = replace.size;
     result[key] = { rows: replace.size };
   }
+
+  // texts missing from the Portuguese files, in the multi-language files
+  const mlgList = Array.isArray(input?.mlg) ? input.mlg : [];
+  if (mlgList.length) {
+    let rows = 0;
+    for (const rel of mlgTextFiles(root)) {
+      const { original, table } = mlgTable(p, info, rel);
+      const byId = new Map(rbxEntries(table).filter((e) => e.lang === LANG.es && e.text).map((e) => [mlgRowId(rel, e), e]));
+      const replace = new Map();
+      for (const t of mlgList) {
+        const e = byId.get(t?.id);
+        if (e && typeof t.text === 'string' && t.text.trim()) replace.set(e.rec, encodeForGame(t.text));
+      }
+      if (!replace.size) continue;
+      writeFile(p, info, rel, original, crypt(rebuildRbx(table, replace), nameHash(path.basename(rel))));
+      rows += replace.size;
+    }
+    if (rows) { info.rows.mlg = rows; result.mlg = { rows }; }
+  }
+
+  // in-mission radio lines (normal font: Turkish letters are written as they are)
+  const radioList = Array.isArray(input?.radio) ? input.radio : [];
+  // (a line break typed in the editor becomes the game's "\n" code)
+  const radioText = (t) => t.replace(/\r\n|\n/g, '\\n');
+  const radio = installRadio(root, info, new Map(radioList.filter((t) => typeof t?.text === 'string' && t.text.trim()).map((t) => [t.id, radioText(t.text)])));
+  if (radio.rows || radio.tooLong.length) { info.rows.radio = radio.rows; result.radio = { rows: radio.rows, tooLong: radio.tooLong }; }
+
+  // briefing and cassette tape subtitles (normal font: Turkish letters as they are)
+  const tapeList = Array.isArray(input?.tapes) ? input.tapes : [];
+  if (tapeList.length || info.files[TAPES_REL]) {
+    const original = loadOriginal(p, info, TAPES_REL);
+    const tapes = patchTapes(original.bytes, new Map(tapeList.filter((t) => typeof t?.text === 'string' && t.text.trim()).map((t) => [t.id, t.text])));
+    if (tapes.rows) {
+      writeFile(p, info, TAPES_REL, original, tapes.data);
+      info.rows.tapes = tapes.rows;
+    } else if (original.fromBackup) { // no tape translation any more: put the original back
+      fs.writeFileSync(abs(p.root, TAPES_REL), original.bytes);
+      delete info.files[TAPES_REL];
+      info.rows.tapes = 0;
+    }
+    if (tapes.rows || tapes.tooLong.length) result.tapes = { rows: tapes.rows, tooLong: tapes.tooLong };
+  }
+
   if (Object.keys(result).length === 0) throw new Error('Kaydedilmiş Türkçe satır yok.');
 
   let fonts = 0;
@@ -164,6 +249,8 @@ export function uninstall(root) {
   const p = gamePaths(root);
   const info = readInfo(p);
   const restored = [];
+  const radio = uninstallRadio(root, info);
+  if (radio) restored.push(`${radio} telsiz arşivi parçası`);
   for (const [rel, mine] of Object.entries(info?.files || {})) {
     const target = abs(root, rel);
     if (!fs.existsSync(target) || sha1(fs.readFileSync(target)) !== mine.installedHash) continue; // Steam put the original back

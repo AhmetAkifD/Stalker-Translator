@@ -36,7 +36,20 @@ function readKeys() {
   return single ? [single] : [];
 }
 
-export function useAiSettings({ promptKey, defaultPrompt }) {
+// Thinking levels a game page can offer (`thinkingKey`); '' = no setting sent, the model decides.
+export const THINKING_LEVELS = [
+  { value: '', label: 'Modelin varsayılanı' },
+  { value: 'minimal', label: 'En az (minimal)' },
+  { value: 'low', label: 'Düşük (low)' },
+  { value: 'medium', label: 'Orta (medium)' },
+  { value: 'high', label: 'Yüksek (high)' },
+];
+
+// `thinkingKey` (optional): storage key of this game's thinking level. Pages without it send no
+// thinking setting at all (ai.thinking stays undefined).
+export function useAiSettings({ promptKey, defaultPrompt, thinkingKey, defaultThinking = '' }) {
+  const [thinkingState, setThinkingState] = useState(() => (thinkingKey ? read(thinkingKey, defaultThinking) : undefined));
+  const setThinking = useCallback((v) => { setThinkingState(v); if (thinkingKey) write(thinkingKey, v); }, [thinkingKey]);
   const [apiKeys, setApiKeysState] = useState(readKeys);
   const [prompt, setPromptState] = useState(() => read(promptKey, defaultPrompt));
   const [models, setModelsState] = useState(readModels);
@@ -54,5 +67,10 @@ export function useAiSettings({ promptKey, defaultPrompt }) {
   const setModel = useCallback((v) => { setModelState(v); write('geminiModel', v); }, []);
   const setModels = useCallback((v) => { setModelsState(v); write('geminiCustomModels', JSON.stringify(v)); }, []);
 
-  return { apiKey, apiKeys, setApiKeys, prompt, setPrompt, resetPrompt, defaultPrompt, model, setModel, models, setModels };
+  return {
+    apiKey, apiKeys, setApiKeys, prompt, setPrompt, resetPrompt, defaultPrompt, model, setModel, models, setModels,
+    // undefined (page without the setting) or '' (model default) -> nothing is sent
+    thinking: thinkingState || undefined,
+    thinkingSetting: thinkingKey ? { value: thinkingState || '', set: setThinking } : null,
+  };
 }

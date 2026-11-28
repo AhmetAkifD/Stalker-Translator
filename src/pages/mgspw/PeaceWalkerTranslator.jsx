@@ -50,7 +50,7 @@ export default function PeaceWalkerTranslator() {
   const [autoRunning, setAutoRunning] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
-  const ai = useAiSettings({ promptKey: 'mgspwGeminiPrompt', defaultPrompt: DEFAULT_PROMPT });
+  const ai = useAiSettings({ promptKey: 'mgspwGeminiPrompt', defaultPrompt: DEFAULT_PROMPT, thinkingKey: 'mgspwThinkingLevel', defaultThinking: 'low' });
   const game = useGamePath(GAME_PATH_OPTIONS);
   const gameRoot = game.validation?.ok ? game.validation.root : null;
 
@@ -292,6 +292,8 @@ export default function PeaceWalkerTranslator() {
               prompt={ai.prompt}
               selectedModel={ai.model}
               fallbackModels={ai.models}
+              thinking={ai.thinking}
+              onSaveRequest={async (name, text) => (await pwApi.saveRequestFile(name, text)).path}
               glossary={glossary}
               onOpenGlossary={() => switchView('glossary')}
               onDirtyChange={setDirty}

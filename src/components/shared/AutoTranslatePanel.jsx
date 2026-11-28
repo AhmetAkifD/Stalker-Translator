@@ -121,7 +121,7 @@ export default function AutoTranslatePanel({
       apiKeys: keys, models: ai.models, selectedModel: ai.model,
       onSwitch: (c) => { using = `Anahtar ${c.keyIndex + 1} · ${c.model}`; setCurrent((p) => (p ? { ...p, using } : p)); },
     });
-    const total = { files: 0, rows: 0, skipped: 0, failed: 0, usage: { input: 0, output: 0, total: 0, requests: 0 } };
+    const total = { files: 0, rows: 0, skipped: 0, failed: 0, usage: { input: 0, output: 0, thoughts: 0, total: 0, requests: 0 } };
     let fatal = null;
 
     const phases = [['fresh', fresh], ['partial', partial]];
@@ -141,6 +141,7 @@ export default function AutoTranslatePanel({
             runner,
             prompt: promptFor(f),
             glossary: glossaryFor(f),
+            thinking: ai.thinking,
             contextFor: contextFor ? (chunk) => contextFor(items, chunk) : undefined,
             shouldStop: () => stopRef.current,
             getSignal: () => controllerRef.current?.signal,
@@ -255,7 +256,7 @@ export default function AutoTranslatePanel({
                       {summary.files} sayfa kaydedildi · {fmt(summary.rows)} satır çevrildi
                       {summary.skipped ? ` · ${summary.skipped} satırı model atladı` : ''}
                       {summary.failed ? ` · ${summary.failed} satır API hatası yüzünden kaldı` : ''}
-                      {summary.usage.requests ? ` · ${fmt(summary.usage.total)} token (${fmt(summary.usage.input)} giriş + ${fmt(summary.usage.output)} çıkış)` : ''}
+                      {summary.usage.requests ? ` · ${fmt(summary.usage.total)} token (${fmt(summary.usage.input)} giriş + ${fmt(summary.usage.output)} çıkış${summary.usage.thoughts ? ` + ${fmt(summary.usage.thoughts)} düşünme` : ''})` : ''}
                     </div>
                   )}
                 </div>

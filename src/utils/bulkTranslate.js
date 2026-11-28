@@ -40,10 +40,11 @@ export function splitIntoChunks(list) {
 //   shouldStop     () => true to stop; getSignal() => AbortSignal for the running request
 //
 // Returns { done, skipped: items[], failed: count (every key/model failed), stopped, usage }.
+//   thinking       optional thinking level sent with every request (see geminiApi generate())
 //   contextFor     optional (chunk) => string: read-only context sent with a request, where row k of the
 //                  chunk is "r<k>" (e.g. the whole scene the rows belong to)
-export async function translateRowsInBulk(items, { runner, prompt, glossary = [], contextFor, shouldStop = () => false, getSignal = () => undefined, onTranslated = () => {}, onProgress = () => {} }) {
-  const usage = { input: 0, output: 0, total: 0, requests: 0 };
+export async function translateRowsInBulk(items, { runner, prompt, glossary = [], contextFor, thinking, shouldStop = () => false, getSignal = () => undefined, onTranslated = () => {}, onProgress = () => {} }) {
+  const usage = { input: 0, output: 0, thoughts: 0, total: 0, requests: 0 };
   const total = items.length;
   let done = 0;
   let requests = 0;
@@ -56,7 +57,7 @@ export async function translateRowsInBulk(items, { runner, prompt, glossary = []
     const entries = toEntries(chunk);
     const context = contextFor ? contextFor(chunk) : '';
     const r = await runner.run(
-      (key, model) => translateKeyed(entries, key, prompt, model, glossary, getSignal(), context),
+      (key, model) => translateKeyed(entries, key, prompt, model, glossary, getSignal(), context, thinking),
       {
         shouldStop,
         // A cut-off JSON answer means the request was too big, not that the key/model is broken.
@@ -69,6 +70,7 @@ export async function translateRowsInBulk(items, { runner, prompt, glossary = []
     if (res.usage) {
       usage.input += res.usage.promptTokenCount || 0;
       usage.output += res.usage.candidatesTokenCount || 0;
+      usage.thoughts += res.usage.thoughtsTokenCount || 0;
       usage.total += res.usage.totalTokenCount || 0;
       usage.requests++;
     }

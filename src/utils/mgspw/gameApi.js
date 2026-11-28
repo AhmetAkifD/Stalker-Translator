@@ -22,4 +22,6 @@ export const getStatus = (gamePath) => call('/status', { gamePath });
 export const getSource = (gamePath) => call('/source', { gamePath });
 // files = { story: [{ id, text }], items: [...], help: [...] }
 export const installPatch = (gamePath, files) => call('/install', { gamePath, files });
-export const uninstallPatch = (gamePath) => call('/uninstall', { gamePath });
+// Saves text to "<Desktop>/<name>_<time>.txt" -> { path }
+export const saveRequestFile = (name, text) => call('/save-request', { name, text });
+export const uninstallPatch =(gamePath) => call('/uninstall', { gamePath });

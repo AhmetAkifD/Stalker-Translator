@@ -14,7 +14,8 @@
 // The lowercase Turkish letters (ç ğ ı ö ş ü) are plain UTF-8: only the normal fonts have lowercase.
 
 // <C=FF4040> colour, <I=MOVE> button icon, $1 value, %d %s %02d numbers/strings, [total_play_time] placeholders
-const CODE_RE = /<[^<>\n]{1,40}>|\$\d|%[0-9]*[sdfx]|\[[a-z_]+\]/g;
+// radio lines also have the two characters backslash + n as a line break
+const CODE_RE = /<[^<>\n]{1,40}>|\$\d|%[0-9]*[sdfx]|\[[a-z_]+\]|\\n/g;
 
 export const GAME_LETTERS = { 'Ğ': '_', 'Ş': '\\', 'İ': '}', 'Ç': '{', 'Ö': '^', 'Ü': '|' };
 const RESERVED = new Set(Object.values(GAME_LETTERS));
@@ -79,6 +80,11 @@ export function checkPwFormatting(original, translation, item) {
   const text = stripCodes(translation);
   const reserved = [...new Set([...text].filter((c) => RESERVED.has(c)))];
   if (reserved.length) problems.push(`Oyunda Türkçe harf olarak görünen karakter: ${reserved.join(' ')}`);
+  if (item?.maxBytes) {
+    const bytes = new TextEncoder().encode(translation.replace(/\r\n|\n/g, '\\n')).length;
+    if (bytes > item.maxBytes) problems.push(`Oyundaki alanına sığmayabilir: ${bytes}/${item.maxBytes} bayt (sığmazsa kurulumda Portekizce kalır)`);
+  }
+  if (item?.radio) return problems; // normal font: no capital-letter rules
   const pixel = item?.pt && isPixelCoded(item.pt);
   if ((pixel || isPixelFontText(original)) && /\p{Ll}/u.test(text)) {
     problems.push(pixel ? 'Bu satır köşeli büyük harf fontuyla çiziliyor: küçük harf yazılamaz' : 'Orijinal tamamı büyük harf: köşeli fontla çizilebilir, büyük harf yazın');
@@ -97,5 +103,7 @@ FORMATTING RULES (very important):
 - Keep line breaks (\\n) where the original has them; menu items, item names and button labels must stay short.
 - If the English text is written in CAPITAL LETTERS (menus, titles, mission names), write the Turkish in CAPITAL LETTERS too, using İ for i (e.g. "YENİ OYUN", "AYARLAR"). Capital-letter lines must not contain lowercase letters or accented letters other than Ç Ğ İ Ö Ş Ü.
 - Do not use the characters _ ^ { } | \\ in the translation.
+- Some lines contain the two characters \\n (a backslash followed by n) as a line break code: keep them exactly like that.
+- Keep translations about as long as the English text: many lines have a fixed space in the game and longer text does not fit.
 - Do not translate names: Snake, Big Boss, Miller (Kaz), Paz, Chico, Huey, Strangelove, Amanda, Cécile, Coldman, Gálvez, Mother Base, MSF, Militaires Sans Frontières, Peace Walker, Metal Gear ZEKE, CIA, KGB, Costa Rica, Nicaragua.
 - Characters sometimes use words or phrases from languages other than English inside an English sentence (e.g. Spanish "Señor", "amigo", "¿Qué?", Russian "Da", French "Mon Dieu"). Do NOT translate those foreign words: keep them exactly as written (same spelling and accents) and place them at the natural position in the Turkish sentence. Translate only the English parts.`;

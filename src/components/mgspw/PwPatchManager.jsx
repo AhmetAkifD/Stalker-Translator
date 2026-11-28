@@ -48,7 +48,16 @@ export default function PwPatchManager({ hasWorkspace, collectPatch, progress, g
     const parts = Object.keys(res.files).map((k) => `${GROUPS[k]?.title || k}: ${patch[k].filter((r) => !r.english).length.toLocaleString('tr-TR')} satır`);
     const note = numbered ? ` Kopya satırlar numaralı kuruldu; liste çalışma klasöründe: ${COPY_LIST_FILE}.` : '';
     const englishNote = englishRows ? ` Çevrilmemiş ${englishRows.toLocaleString('tr-TR')} satır İngilizce yazıldı.` : '';
-    return `Yama kuruldu. ${parts.join(' · ')}.${englishNote}${note} Başlatıcıda dili "Português (Brasil)" seçin.`;
+    // radio lines that did not fit their room in the game stay Portuguese
+    // radio lines and tapes that did not fit their room in the game stay Portuguese
+    const englishIds = new Set([...(patch.radio || []), ...(patch.tapes || [])].filter((r) => r.english).map((r) => r.id));
+    const tooLong = (k) => (res.files[k]?.tooLong || []).filter((id) => !englishIds.has(id)).length;
+    const radioNote = [
+      tooLong('radio') ? `${tooLong('radio').toLocaleString('tr-TR')} telsiz satırı` : null,
+      tooLong('tapes') ? `${tooLong('tapes').toLocaleString('tr-TR')} kaset/brifing satırı` : null,
+    ].filter(Boolean).join(' ve ');
+    const radioNoteText = radioNote ? ` Uyarı: ${radioNote} oyundaki alanına sığmadığı için Portekizce kaldı (düzenleyicide "Uyarılı" filtresiyle bulunur; kısaltın).` : '';
+    return `Yama kuruldu. ${parts.join(' · ')}.${englishNote}${radioNoteText}${note} Başlatıcıda dili "Português (Brasil)" seçin.`;
   });
 
   const handleUninstall = () => {
@@ -184,6 +193,7 @@ export default function PwPatchManager({ hasWorkspace, collectPatch, progress, g
           <div className="flex items-center gap-2 font-bold text-gray-800"><Info size={16} /> Nasıl çalışır?</div>
           <p>Oyunun PC sürümüne eklenen <b>Brezilya Portekizcesi</b> metinleri <span className="font-mono">mgspw\EXLANG\Text</span> klasöründedir. Yama Türkçeyi bu dosyalara yazar; çevrilmemiş satırlar Portekizce kalır. <b>Başlatıcıda oyun dilini "Português (Brasil)" seçin.</b></p>
           <p>İngilizce metinler oyunun <span className="font-mono">MLG</span> arşivlerinden (STAGEDAT, SLOT.DAT) okunur; bu arşivlere dokunulmaz.</p>
+          <p><b>Telsiz konuşmaları</b> (görev sırasında alttaki codec yazıları) Portekizce görev arşivindedir (<span className="font-mono">EXLANG\disc0_rel\002aba34.DAT</span>). Her satırın oyunda sabit bir alanı vardır: düzenleyici satırın yanında "en fazla N bayt" yazar, sığmayan satır kurulumda Portekizce kalır. Değişen arşiv parçaları kendi yerlerine yazılır; orijinalleri yedeklenir. Portekizce dosyalarda hiç olmayan birkaç metni oyun çok dilli dosyalardan (<span className="font-mono">MLG\Text</span>) İspanyolca gösterir; bunlar "Portekizce dosyalarda olmayan metinler" grubundadır. <b>Kasetler ve brifingler</b> <span className="font-mono">EXLANG\disc0_rel\0076531d.DAT</span> dosyasındadır; bir kasetin Türkçesi, o kasetin Portekizcesinden (bayt olarak) uzun olamaz: satırların yanındaki "en fazla N bayt" bunu gösterir.</p>
           <p>Yama ayrıca fontlara Türkçe harf ekler: <span className="font-mono">FONT</span> klasöründeki iki fonta <b>ğ Ğ ş Ş ı İ</b>, <span className="font-mono">Text</span> klasöründeki köşeli başlık fontlarına (MOTHER BASE, görev hazırlama, ana menü…) <b>Ğ Ş İ Ç Ö Ü</b>. Köşeli fontlar yalnız düz ASCII okuduğu için bu altı büyük harf oyun dosyasına, oyunun hiç göstermediği <span className="font-mono">_ ^ {'{'} {'}'} | \</span> karakterleri olarak yazılır ve iki font türü de bunları Türkçe harf olarak çizer. Bu yüzden çeviride bu karakterler kullanılmamalı; köşeli fontta küçük harf görünmez, büyük harfli satırları büyük harfle yazın.</p>
           <p>İlk kurulumda orijinal dosyalar <span className="font-mono">turkce_yama\yedek</span> klasörüne kopyalanır; "Yamayı Kaldır" bunları geri koyar. Steam'in "Oyun dosyalarını doğrula" özelliği de orijinal dosyaları geri getirir.</p>
         </section>

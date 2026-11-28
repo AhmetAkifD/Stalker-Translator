@@ -1,0 +1,168 @@
+// Briefing and cassette tape subtitles of PEACE WALKER: mgspw/EXLANG/disc0_rel/0076531d.DAT.
+//
+// The file is XORed with the usual key stream (nameHash('0076531d')), but the stream restarts at the
+// start of the 4 KB page where each item begins (an item starting mid-page uses the stream from its
+// offset inside that page). A tape's text block:
+//   0x00 "oEbN" ffffffff ffffffff   0x0C u32 size (the block ends at 0x0C + size)
+//   0x14 u32 f5 (lines start at 0x0C + f5)   0x20 u32 offset of each line (from the line base)
+//   lines: UTF-8, NUL-terminated, with real line breaks
+// followed by its timing block (which names the voice file, e.g. "v_bri_kaz0010_000_0").
+// The file holds two parts; each has the same tapes in six language regions in the same order
+// (ja, en, fr, de, it, pt), so the n-th Portuguese block of a part pairs with its n-th English block.
+// The Portuguese text fills its block completely and the next item follows almost at once, so a
+// translation is written in place and must not be longer (in UTF-8 bytes) than the Portuguese of its tape.
+import { nameHash, KeyStream } from './crypto.js';
+
+export const TAPES_REL = 'mgspw/EXLANG/disc0_rel/0076531d.DAT';
+export const TAPES_TITLE = 'Kasetler ve brifingler';
+const PAGE = 0x1000;
+const MAGIC = 0x4e62456f;
+const ORDER = ['ja', 'en', 'fr', 'de', 'it', 'pt'];
+
+let ksCache = null;
+const keyStream = () => {
+  if (!ksCache) { ksCache = Buffer.alloc(0x40000); new KeyStream(nameHash('0076531d')).apply(ksCache); }
+  return ksCache;
+};
+const xorAt = (bytes, q, len) => {
+  const ks = keyStream(), k = q % PAGE, out = Buffer.alloc(len);
+  for (let i = 0; i < len; i++) out[i] = bytes[q + i] ^ ks[k + i];
+  return out;
+};
+
+function parseBlock(bytes, q) {
+  const head = xorAt(bytes, q, 0x20);
+  const total = 0x0c + head.readUInt32LE(0x0c);
+  const base = 0x0c + head.readUInt32LE(0x14);
+  const n = (base - 0x20) / 4;
+  if (!Number.isInteger(n) || n < 1 || n > 400 || total <= base || q + total > bytes.length || total > 0x30000) return null;
+  const plain = xorAt(bytes, q, Math.min(total + 0x80, bytes.length - q));
+  const lines = [];
+  for (let k = 0; k < n; k++) {
+    const o = base + plain.readUInt32LE(0x20 + 4 * k);
+    let z = o;
+    while (z < total && plain[z] !== 0) z++;
+    lines.push(plain.toString('utf8', o, z));
+  }
+  const voice = plain.toString('latin1', total).match(/v_([a-z]+(?:_[a-z]+)*\d+_\d+)_\d/);
+  return { at: q, total, base, n, lines, room: total - base, voice: voice ? voice[1] : null };
+}
+
+const langOf = (t) => (/[぀-ヿ]/.test(t) ? 'ja'
+  // (Turkish counts as the Portuguese region too: an installed file holds Turkish there)
+  : /você|não|ção|ões|está|Você|também|isso|[ğşıİĞŞ]/.test(t) ? 'pt'
+    : / the | you |I'm| is | and /.test(t) ? 'en'
+      : / vous | est | les | je | pas | une /.test(t) ? 'fr'
+        : / ich | und | nicht | der | Sie | ist /.test(t) ? 'de'
+          : / che | non | il | sono | è | una /.test(t) ? 'it' : '?');
+
+// Splits the blocks (file order) into 2 parts x 6 language regions: the cheapest split where each block's
+// guessed language matches its region.
+function regions(blocks) {
+  const order = [...ORDER, ...ORDER];
+  const S = order.length, N = blocks.length;
+  const lang = blocks.map((b) => langOf(b.lines.join(' ')));
+  const cost = (i, s) => (lang[i] === order[s] ? 0 : lang[i] === '?' ? 0.4 : 1);
+  let dp = new Array(S).fill(Infinity);
+  dp[0] = cost(0, 0);
+  const from = [new Array(S).fill(0)];
+  for (let i = 1; i < N; i++) {
+    const nd = new Array(S).fill(Infinity), fr = new Array(S).fill(0);
+    for (let s = 0; s < S; s++) {
+      const stay = dp[s], adv = s ? dp[s - 1] : Infinity;
+      if (Math.min(stay, adv) === Infinity) continue;
+      nd[s] = Math.min(stay, adv) + cost(i, s);
+      fr[s] = stay <= adv ? s : s - 1;
+    }
+    dp = nd;
+    from.push(fr);
+  }
+  const seg = new Array(N);
+  let s = S - 1;
+  for (let i = N - 1; i >= 0; i--) { seg[i] = s; s = from[i][s]; }
+  return seg;
+}
+
+// Portuguese blocks with their English partner: [{ id, pt: block, en: block }]
+export function tapeBlocks(bytes) {
+  const ks = keyStream();
+  const blocks = [];
+  for (let q = 0; q + 0x20 <= bytes.length; q += 4) {
+    if (((bytes.readUInt32LE(q) ^ ks.readUInt32LE(q % PAGE)) >>> 0) !== MAGIC) continue;
+    const b = parseBlock(bytes, q);
+    if (b) blocks.push(b);
+  }
+  if (!blocks.length) throw new Error('Kaset dosyası okunamadı.');
+  const seg = regions(blocks);
+  const out = [];
+  for (const part of [0, 1]) {
+    const en = blocks.filter((_, i) => seg[i] === part * 6 + 1);
+    const pt = blocks.filter((_, i) => seg[i] === part * 6 + 5);
+    pt.forEach((b, k) => {
+      const e = en[k];
+      if (!e || e.n !== b.n) return;
+      out.push({ id: `${part}:${k}`, pt: b, en: e });
+    });
+  }
+  return out;
+}
+
+const rowId = (tape, li) => `tape:${tape}:${li}`;
+const bytesOf = (lines) => lines.reduce((s, t) => s + Buffer.byteLength(t, 'utf8') + 1, 0);
+
+// Rows for the page: [{ id, group, msg, en, pt, translatable, maxBytes, voice }]
+export function readTapeRows(bytes) {
+  const rows = [];
+  for (const t of tapeBlocks(bytes)) {
+    const ptBytes = bytesOf(t.pt.lines);
+    t.pt.lines.forEach((text, li) => {
+      const own = Buffer.byteLength(text, 'utf8') + 1;
+      const en = t.en.lines[li] || '';
+      rows.push({
+        id: rowId(t.id, li),
+        group: t.id,
+        msg: t.pt.voice || t.en.voice || t.id,
+        en,
+        pt: text,
+        translatable: /[A-Za-zÀ-ÿ]/.test(text) && !/dummy\. not used/i.test(en),
+        // the tape's room is shared by its lines: each line gets its Portuguese share
+        maxBytes: Math.max(own - 1, Math.floor((t.pt.room * own) / ptBytes) - 1),
+      });
+    });
+  }
+  return rows;
+}
+
+// Writes the translations (Map(row id -> text)) into a copy of the file. Returns { data, rows, tooLong }.
+export function patchTapes(original, translations) {
+  const data = Buffer.from(original);
+  const ks = keyStream();
+  const result = { rows: 0, tooLong: [] };
+  for (const t of tapeBlocks(original)) {
+    const b = t.pt;
+    const ids = [];
+    const lines = b.lines.map((orig, li) => {
+      const tr = translations.get(rowId(t.id, li));
+      if (tr === undefined) return orig;
+      ids.push(rowId(t.id, li));
+      let text = tr.replace(/\r\n/g, '\n');
+      if (orig.endsWith('\n') && !text.endsWith('\n')) text += '\n'; // every line of a tape ends with a line break
+      return text;
+    });
+    if (!ids.length) continue;
+    if (bytesOf(lines) > b.room) { result.tooLong.push(...ids); continue; }
+    const plain = xorAt(original, b.at, b.total);
+    plain.fill(0, b.base, b.total);
+    let pos = 0;
+    lines.forEach((text, li) => {
+      plain.writeUInt32LE(pos, 0x20 + 4 * li);
+      const bb = Buffer.from(text, 'utf8');
+      bb.copy(plain, b.base + pos);
+      pos += bb.length + 1;
+    });
+    const k = b.at % PAGE;
+    for (let i = 0; i < b.total; i++) data[b.at + i] = plain[i] ^ ks[k + i];
+    result.rows += ids.length;
+  }
+  return { data, ...result };
+}

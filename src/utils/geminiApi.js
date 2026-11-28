@@ -69,6 +69,18 @@ function buildKeyedPrompt(entries, prompt, glossary = [], context = '') {
     JSON.stringify(payload);
 }
 
+// What translateKeyed would send, without sending it: { model, endpoint, body } where body is the
+// generateContent JSON (the SDK sends exactly this shape). Used to save a request for inspection.
+export function buildKeyedRequest(entries, prompt, modelName = "gemini-3.7-flash", glossary = [], context = '', thinking) {
+  const generationConfig = { responseMimeType: "application/json" };
+  if (thinking) generationConfig.thinkingConfig = { thinkingLevel: thinking.toUpperCase() };
+  return {
+    model: modelName,
+    endpoint: `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`,
+    body: { contents: [{ role: "user", parts: [{ text: buildKeyedPrompt(entries, prompt, glossary, context) }] }], generationConfig },
+  };
+}
+
 // Input tokens one translateKeyed request would use (countTokens does not use generation quota).
 // Falls back to a rough 4-characters-per-token estimate if counting fails; `estimated` says which.
 export async function countKeyedTokens(entries, apiKey, prompt, modelName = "gemini-3.7-flash", glossary = [], context = '') {
@@ -83,26 +95,39 @@ export async function countKeyedTokens(entries, apiKey, prompt, modelName = "gem
   }
 }
 
+// Thinking level of a request: undefined = the model's own default (no thinking setting sent),
+// otherwise 'minimal' | 'low' | 'medium' | 'high' (generationConfig.thinkingConfig.thinkingLevel).
+// Models without thinking levels (Gemini 2.5 and older) reject the setting; the request is then
+// sent again without it.
+async function generate(apiKey, modelName, generationConfig, fullPrompt, signal, thinking) {
+  const send = (config) => new GoogleGenerativeAI(apiKey)
+    .getGenerativeModel({ model: modelName, ...(config ? { generationConfig: config } : {}) })
+    .generateContent(fullPrompt, signal ? { signal } : undefined);
+  if (!thinking) return send(generationConfig);
+  try {
+    return await send({ ...generationConfig, thinkingConfig: { thinkingLevel: thinking.toUpperCase() } });
+  } catch (error) {
+    if (signal?.aborted || !/thinking/i.test(error?.message || '')) throw error;
+    console.warn(`${modelName}: thinking level not accepted, sending without it`, error);
+    return send(generationConfig);
+  }
+}
+
 // Translates rows by ID instead of by position. `entries` is [{ id, text }]; the model gets
 // {"<id>": "<text>", ...} and must answer with the same keys. Returns a Map(id -> translation)
 // containing only the IDs that actually came back, so a skipped row stays missing instead of
 // shifting every following translation by one. The Map's `usage` property holds the token usage
-// reported by the API ({ promptTokenCount, candidatesTokenCount, totalTokenCount }) when available.
-export async function translateKeyed(entries, apiKey, prompt, modelName = "gemini-3.7-flash", glossary = [], signal, context = '') {
+// reported by the API ({ promptTokenCount, candidatesTokenCount, thoughtsTokenCount, totalTokenCount })
+// when available. `thinking`: see generate().
+export async function translateKeyed(entries, apiKey, prompt, modelName = "gemini-3.7-flash", glossary = [], signal, context = '', thinking) {
   if (!apiKey) throw new Error("API Key is missing");
-
-  const genAI = new GoogleGenerativeAI(apiKey);
-  const model = genAI.getGenerativeModel({
-    model: modelName,
-    generationConfig: { responseMimeType: "application/json" },
-  });
 
   const fullPrompt = buildKeyedPrompt(entries, prompt, glossary, context);
 
   let parsed;
   let usage = null;
   try {
-    const result = await model.generateContent(fullPrompt, signal ? { signal } : undefined);
+    const result = await generate(apiKey, modelName, { responseMimeType: "application/json" }, fullPrompt, signal, thinking);
     usage = result.response.usageMetadata || null;
     let responseText = (await result.response.text()).trim();
     if (responseText.startsWith("```")) {
@@ -126,16 +151,14 @@ export async function translateKeyed(entries, apiKey, prompt, modelName = "gemin
   return out;
 }
 
-export async function translateText(text, apiKey, prompt, modelName = "gemini-3.7-flash", glossary = []) {
+export async function translateText(text, apiKey, prompt, modelName = "gemini-3.7-flash", glossary = [], thinking) {
   if (!apiKey) throw new Error("API Key is missing");
 
-  const genAI = new GoogleGenerativeAI(apiKey);
-  const model = genAI.getGenerativeModel({ model: modelName });
   const glossaryPrompt = buildGlossaryPrompt(glossary, text);
   const fullPrompt = prompt + glossaryPrompt + "\n\nText to translate:\n" + text;
 
   try {
-    const result = await model.generateContent(fullPrompt);
+    const result = await generate(apiKey, modelName, null, fullPrompt, undefined, thinking);
     return (await result.response.text()).trim();
   } catch (error) {
     console.error("Translation error:", error);

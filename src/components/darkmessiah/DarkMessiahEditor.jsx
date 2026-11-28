@@ -1,10 +1,10 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
-import { translateText, translateKeyed, countKeyedTokens, matchGlossaryTerms } from '../../utils/geminiApi';
+import { translateText, translateKeyed, countKeyedTokens, matchGlossaryTerms, buildKeyedRequest } from '../../utils/geminiApi';
 import { createDarkMessiahSource } from '../../utils/darkmessiah/workspace';
 import { translateRowsInBulk, splitIntoChunks, toEntries } from '../../utils/bulkTranslate';
 import { checkFormatting, DM_FORMAT_RULES } from '../../utils/darkmessiah/valveLocalization';
 import { createFallbackRunner } from '../../utils/aiFallback';
-import { Save, Loader2, Zap, Copy, Check, BookOpen, Search, AlertTriangle, ChevronLeft, ChevronRight, Square, Calculator, Link2 } from 'lucide-react';
+import { Save, Loader2, Zap, Copy, Check, BookOpen, Search, AlertTriangle, ChevronLeft, ChevronRight, Square, Calculator, Link2, FileText } from 'lucide-react';
 import { handleTranslationTab, TRANSLATION_FIELD } from '../../utils/translationFieldNav';
 
 const fmt = (n) => Number(n || 0).toLocaleString('tr-TR');
@@ -27,6 +27,8 @@ export default function DarkMessiahEditor({
   prompt,
   selectedModel,
   fallbackModels = [],
+  thinking, // optional thinking level sent with every request (undefined: the model's default)
+  onSaveRequest, // optional async (name, text) => path: shows a button that saves the bulk request as text (not sent)
   glossary = [],
   onOpenGlossary = () => {},
   onSaved = () => {},
@@ -194,8 +196,8 @@ export default function DarkMessiahEditor({
     const res = await newRunner().run(async (key, m) => {
       // With a scene context the row goes through the keyed request, so the model sees the whole scene.
       const t = contextFor
-        ? (await translateKeyed(toEntries([item]), key, fullPrompt, m, glossary, undefined, contextFor([item]))).get('r0')
-        : await translateText(item.original, key, fullPrompt, m, glossary);
+        ? (await translateKeyed(toEntries([item]), key, fullPrompt, m, glossary, undefined, contextFor([item]), thinking)).get('r0')
+        : await translateText(item.original, key, fullPrompt, m, glossary, thinking);
       if (!t) throw new Error('Boş cevap');
       return t;
     });
@@ -230,6 +232,7 @@ export default function DarkMessiahEditor({
       prompt: fullPrompt,
       glossary,
       contextFor,
+      thinking,
       shouldStop: () => abortRef.current,
       getSignal: () => controllerRef.current?.signal,
       onTranslated: (m) => updateTranslations(m, true),
@@ -240,6 +243,45 @@ export default function DarkMessiahEditor({
     if (usage.requests) setLastUsage(usage);
     if (failed) alert(`Tüm API anahtarları ve modeller hata verdiği için ${failed} satır çevrilemedi (kota veya bağlantı sorunu olabilir; ayrıntı tarayıcı konsolunda). Çevrilenler korunur, "Toplu Çevir" ile kalanlara devam edebilirsiniz.`);
     else if (skipped.length) alert(`Model ${skipped.length} satırı tekrar denemelere rağmen çevirmedi; bu satırlar boş bırakıldı ve diğer çevirileri etkilemedi:\n${skipped.slice(0, 10).map((b) => b.key.trim()).join(', ')}${skipped.length > 10 ? ', ...' : ''}`);
+  };
+
+  // Writes the requests "Toplu Çevir" would send right now to a text file. Nothing goes to the API.
+  const [savingRequest, setSavingRequest] = useState(false);
+  const handleSaveRequest = async () => {
+    const todo = todoRows;
+    if (todo.length === 0) return alert('Bu görünümde gönderilecek satır yok.');
+    const chunks = splitIntoChunks(todo);
+    const label = file?.label || file?.name || 'dosya';
+    const head = [
+      'API isteği (GÖNDERİLMEDİ, yalnızca kaydedildi)',
+      `Dosya: ${label}`,
+      `Tarih: ${new Date().toLocaleString('tr-TR')}`,
+      `Model: ${selectedModel}${fallbackModels.length > 1 ? ` (hata olursa sırayla: ${fallbackModels.filter((m) => m !== selectedModel).join(', ')})` : ''}`,
+      `Düşünme seviyesi: ${thinking || 'gönderilmiyor (modelin varsayılanı)'}`,
+      `Satır: ${todo.length} · İstek: ${chunks.length}`,
+      '',
+    ];
+    const parts = chunks.map((c, i) => {
+      const r = buildKeyedRequest(toEntries(c), fullPrompt, selectedModel, glossary, contextFor ? contextFor(c) : '', thinking);
+      return [
+        `==================== İstek ${i + 1}/${chunks.length} (${c.length} satır) ====================`,
+        `POST ${r.endpoint}`,
+        `generationConfig: ${JSON.stringify(r.body.generationConfig)}`,
+        '--- Gönderilen metin (contents[0].parts[0].text) ---',
+        r.body.contents[0].parts[0].text,
+        '',
+      ].join('\n');
+    });
+    setSavingRequest(true);
+    try {
+      const where = await onSaveRequest(`api_istegi_${label}`, [...head, ...parts].join('\n'));
+      setSaveStatus('İstek kaydedildi');
+      alert(`İstek metin belgesi olarak kaydedildi (API'ye gönderilmedi):\n${where}`);
+    } catch (err) {
+      alert('İstek kaydedilemedi: ' + err.message);
+    } finally {
+      setSavingRequest(false);
+    }
   };
 
   const handleStop = () => {
@@ -337,6 +379,16 @@ export default function DarkMessiahEditor({
                 </button>
               )
             )}
+            {onSaveRequest && !bulk && (
+              <button
+                onClick={handleSaveRequest}
+                disabled={savingRequest || todoRows.length === 0}
+                title="Toplu Çevir'in şu an göndereceği isteği masaüstüne metin belgesi olarak kaydeder; API'ye hiçbir şey gönderilmez"
+                className="flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-md bg-gray-100 text-gray-700 font-medium hover:bg-gray-200 disabled:opacity-50"
+              >
+                {savingRequest ? <Loader2 size={13} className="animate-spin" /> : <FileText size={13} />} İsteği Kaydet
+              </button>
+            )}
             {bulk ? (
               <button
                 onClick={handleStop}
@@ -394,7 +446,7 @@ export default function DarkMessiahEditor({
                 className="ml-2 pl-2 border-l border-gray-300"
                 title={`Son toplu çeviride API'nin bildirdiği gerçek kullanım (${lastUsage.requests} başarılı istek). Giriş: gönderilen metin, çıkış: gelen çeviri.`}
               >
-                Son toplu çeviri: <b className="text-gray-700">{fmt(lastUsage.total)}</b> token ({fmt(lastUsage.input)} giriş + {fmt(lastUsage.output)} çıkış)
+                Son toplu çeviri: <b className="text-gray-700">{fmt(lastUsage.total)}</b> token ({fmt(lastUsage.input)} giriş + {fmt(lastUsage.output)} çıkış{lastUsage.thoughts ? ` + ${fmt(lastUsage.thoughts)} düşünme` : ''})
               </span>
             )}
           </div>

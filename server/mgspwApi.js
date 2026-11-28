@@ -1,6 +1,9 @@
 // Local API used by the METAL GEAR SOLID PEACE WALKER page (Master Collection, Steam folder "MGS_PW").
 // Texts, archives and fonts are handled in server/mgspw/.
 import path from 'node:path';
+import os from 'node:os';
+import fs from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
 import { exists, steamGameCandidates, isProcessRunning, createApiPlugin } from './apiUtils.js';
 import { gamePaths, requiredFiles, readSource, install, uninstall, status, TEXT_FILES } from './mgspw/patch.js';
 
@@ -49,6 +52,30 @@ async function requireGame(body, { closed = false } = {}) {
   return v.root;
 }
 
+// The user's Desktop folder (may be redirected, e.g. to OneDrive).
+let desktopDir = null;
+function desktop() {
+  if (desktopDir) return desktopDir;
+  try {
+    if (process.platform === 'win32') {
+      desktopDir = execFileSync('powershell', ['-NoProfile', '-Command', "[Environment]::GetFolderPath('Desktop')"], { windowsHide: true, encoding: 'utf8' }).trim();
+    }
+  } catch { /* fall back below */ }
+  if (!desktopDir) desktopDir = path.join(os.homedir(), 'Desktop');
+  return desktopDir;
+}
+
+// Writes an AI request (text built by the page; nothing is sent to the API) to a .txt file on the Desktop.
+async function saveToDesktop(body) {
+  if (typeof body?.text !== 'string' || !body.text) throw new Error('Kaydedilecek metin yok.');
+  const base = String(body.name || 'api_istegi').replace(/[<>:"/\\|?*\x00-\x1f]+/g, '_').slice(0, 80);
+  const d = new Date(), two = (n) => String(n).padStart(2, '0');
+  const stamp = `${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}_${two(d.getHours())}${two(d.getMinutes())}${two(d.getSeconds())}`;
+  const file = path.join(desktop(), `${base}_${stamp}.txt`);
+  await fs.writeFile(file, body.text, 'utf8');
+  return { ok: true, path: file };
+}
+
 export default function mgspwApi() {
   return createApiPlugin('mgspw-api', BASE, async (route, body, method) => {
     if (method === 'GET') return route === '/detect' ? detectGame() : undefined;
@@ -64,6 +91,7 @@ export default function mgspwApi() {
         const root = await requireGame(body, { closed: true });
         return { ok: true, ...install(root, body.files && typeof body.files === 'object' ? body.files : {}) };
       }
+      case '/save-request': return saveToDesktop(body);
       case '/uninstall': return { ok: true, restored: uninstall(await requireGame(body, { closed: true })) };
       default: return undefined;
     }

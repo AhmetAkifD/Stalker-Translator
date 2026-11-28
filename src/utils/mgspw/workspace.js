@@ -4,12 +4,22 @@
 import { getSource } from './gameApi';
 import { isPixelFontText, isPixelCoded, decodePixelText, GAME_LETTERS } from './pwText';
 
-export const TRANSLATION_FILES = { story: 'pw_hikaye_turkce.json', items: 'pw_esyalar_menuler_turkce.json', help: 'pw_yardim_turkce.json' };
+export const TRANSLATION_FILES = {
+  story: 'pw_hikaye_turkce.json',
+  items: 'pw_esyalar_menuler_turkce.json',
+  help: 'pw_yardim_turkce.json',
+  radio: 'pw_telsiz_turkce.json',
+  mlg: 'pw_eksik_metinler_turkce.json',
+  tapes: 'pw_kasetler_turkce.json',
+};
 
 export const GROUPS = {
   story: { title: 'Hikâye, görevler ve arayüz', hint: 'EXLANG/Text/00c7f1dc.olang' },
   items: { title: 'Eşyalar, menüler ve açıklamalar', hint: 'EXLANG/Text/00c7f1dd.olang' },
   help: { title: 'Kısa yardım metinleri', hint: 'EXLANG/Text/0077040c.olang' },
+  radio: { title: 'Telsiz konuşmaları (görev içi)', hint: 'EXLANG/disc0_rel/002aba34.DAT' },
+  mlg: { title: 'Portekizce dosyalarda olmayan metinler (İspanyolca)', hint: 'MLG/Text/*.olang' },
+  tapes: { title: 'Kasetler ve brifingler', hint: 'EXLANG/disc0_rel/0076531d.DAT' },
 };
 
 const PAGE_TARGET = 120; // rows per sidebar page (whole text groups are kept together when possible)
@@ -151,17 +161,26 @@ export function createEditorSource(dir, file, rows, extras) {
   let shared = new Map();
   const ptOf = new Map();
   for (const r of mine) if (!ptOf.has(sourceText(r)) || isPixelCoded(r.pt)) ptOf.set(sourceText(r), r.pt);
+  // radio lines have a fixed room; a translation shared by several lines must fit the smallest one
+  const roomOf = new Map();
+  for (const r of rows) if (r.maxBytes) roomOf.set(sourceText(r), Math.min(roomOf.get(sourceText(r)) ?? Infinity, r.maxBytes));
   return {
     ...extras,
     // the check also gets the Portuguese line: it tells whether the game draws the row with a pixel font
-    check: extras.check && ((original, translation) => extras.check(original, translation, { pt: ptOf.get(original) })),
+    check: extras.check && ((original, translation) => extras.check(original, translation, { pt: ptOf.get(original), maxBytes: roomOf.get(original), radio: file.key === 'radio' || file.key === 'tapes' })),
     load: async () => {
       const tr = matchTranslations(rows, await readTranslations(dir, file.key));
       shared = new Map(mine.filter((r) => !tr.get(r.id).own && tr.get(r.id).tr.trim()).map((r) => [r.id, tr.get(r.id).tr]));
       return mine.map((r) => {
         const m = tr.get(r.id);
         const copy = extras.copyNumbers?.get(r.id);
-        const tags = [copy ? `kopya #${copy}` : null, r.en ? null : 'İngilizcesi yok, Portekizce gösteriliyor', isPixelCoded(r.pt) ? 'köşeli font' : isPixelFontText(sourceText(r)) ? 'büyük harf' : null].filter(Boolean);
+        const room = r.maxBytes ? roomOf.get(sourceText(r)) : null;
+        const tags = [
+          copy ? `kopya #${copy}` : null,
+          r.en ? null : (r.spanish ? 'İngilizcesi yok, İspanyolca gösteriliyor' : 'İngilizcesi yok, Portekizce gösteriliyor'),
+          room ? `en fazla ${room} bayt` : null,
+          r.maxBytes ? null : isPixelCoded(r.pt) ? 'köşeli font' : isPixelFontText(sourceText(r)) ? 'büyük harf' : null,
+        ].filter(Boolean);
         return {
           id: r.id,
           key: `${r.group}:${r.msg}${tags.length ? ' · ' + tags.join(' · ') : ''}`,
