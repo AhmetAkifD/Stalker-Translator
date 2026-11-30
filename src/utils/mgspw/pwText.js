@@ -65,6 +65,10 @@ const countCodes = (s) => {
 // What the pixel fonts can show: capitals, digits, punctuation and the six Turkish capitals.
 const PIXEL_OK = /^[\x20-\x3f\x41-\x5a\x5b\x5d\nĞŞÇÜİÖ]$/;
 
+// Characters per line that fit across the screen in briefing / tape subtitles (in-game test: ~75 fit,
+// the original lines are at most 59).
+export const TAPE_LINE_CHARS = 60;
+
 // `item` (optional) is the editor row; its Portuguese text tells whether the line is a pixel font line.
 export function checkPwFormatting(original, translation, item) {
   if (!translation.trim()) return [];
@@ -83,6 +87,13 @@ export function checkPwFormatting(original, translation, item) {
   if (item?.maxBytes) {
     const bytes = new TextEncoder().encode(translation.replace(/\r\n|\n/g, '\\n')).length;
     if (bytes > item.maxBytes) problems.push(`Oyundaki alanına sığmayabilir: ${bytes}/${item.maxBytes} bayt (sığmazsa kurulumda Portekizce kalır)`);
+  }
+  if (item?.tape) {
+    // briefing / tape subtitles: the game does not wrap lines; the original lines are at most ~59 characters
+    const shown = translation.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n');
+    const longest = Math.max(...shown.map((l) => [...l].length));
+    if (longest > TAPE_LINE_CHARS) problems.push(`Satır ekrana sığmayabilir: ${longest} karakter (en fazla ~${TAPE_LINE_CHARS}); satırı Enter ile bölün`);
+    if (shown.length > 3) problems.push(`Altyazı ${shown.length} satır: oyunda en fazla 3 satır görünür`);
   }
   if (item?.radio) return problems; // normal font: no capital-letter rules
   const pixel = item?.pt && isPixelCoded(item.pt);

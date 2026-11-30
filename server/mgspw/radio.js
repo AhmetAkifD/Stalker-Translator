@@ -4,16 +4,19 @@
 // Each stage has six entries in a row (en, fr, de, it, ja, pt); the Portuguese one's GTT blocks hold the
 // lines (gtt.js) and the English one five records earlier has the same blocks in the same order.
 // The game finds the entries by their place in the .DAT (not only through the .KEY), so a changed entry is
-// written back over its own blocks: it must still fit there after compression. Lines of a block that
-// would not fit stay as they were (the installer reports them). The original blocks of every changed
-// entry are kept in <game>/turkce_yama/yedek/slot/<record>.bin.
+// written back over its own blocks: it must still fit there after compression (zopfli). Inside an entry the
+// blocks keep their places; a text longer than its block goes into free space of a later block of the same
+// item (gtt.js layoutItem). Lines that find no space stay as they were (the installer reports them).
+// The original blocks of every changed entry are kept in <game>/turkce_yama/yedek/slot/<record>.bin.
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import { nameHash, KeyStream, Layer2 } from './crypto.js';
 import { slotFiles, parseSlotKey, SLOT_NAME } from './slot.js';
-import { gttBlocks, writeGtt, gttBytes, GTT_LANG } from './gtt.js';
+import { zlibAsync } from '@gfx/zopfli';
+import { gttBlocks, layoutItem, GTT_LANG } from './gtt.js';
+import { entryItems, itemAt } from './slot.js';
 
 const BLOCK = 0x1000;
 const key = nameHash(SLOT_NAME);
@@ -74,7 +77,7 @@ function radioEntries(root, info, fd, slot) {
 
 const rowId = (index, b, l) => `radio:${index}:${b}:${l}`;
 
-// Rows for the page: [{ id, group, msg, en, pt, translatable, maxBytes }]
+// Rows for the page: [{ id, group, msg, en, pt, translatable }]
 export function readRadioSource(root, info) {
   const { f, slot } = openSlot(root);
   const fd = fs.openSync(f.dat, 'r');
@@ -82,10 +85,7 @@ export function readRadioSource(root, info) {
     const rows = [];
     for (const e of radioEntries(root, info, fd, slot)) {
       e.pt.forEach((b, bi) => {
-        const ptBytes = gttBytes(b.lines);
         b.lines.forEach((text, li) => {
-          // a block's room is shared by its lines: each line gets the share its Portuguese text has
-          const own = Buffer.byteLength(text, 'utf8') + 1;
           rows.push({
             id: rowId(e.rec.index, bi, li),
             group: String(e.rec.index),
@@ -93,7 +93,6 @@ export function readRadioSource(root, info) {
             en: e.en[bi].lines[li] || '',
             pt: text,
             translatable: /[A-Za-zÀ-ÿ]/.test(text),
-            maxBytes: Math.max(own - 1, Math.floor((b.room * own) / ptBytes) - 1),
           });
         });
       });
@@ -104,8 +103,10 @@ export function readRadioSource(root, info) {
   }
 }
 
-function pack(slot, head, raw, blocks) {
-  const comp = zlib.deflateSync(raw, { level: 9 });
+// zlib first (fast); zopfli (smaller, ~2 s per entry) only when zlib does not fit
+async function pack(slot, head, raw, blocks) {
+  let comp = zlib.deflateSync(raw, { level: 9 });
+  if (16 + comp.length > blocks * BLOCK) comp = Buffer.from(await zlibAsync(raw, { numiterations: 15 }));
   if (16 + comp.length > blocks * BLOCK) return null;
   const buf = Buffer.alloc(blocks * BLOCK);
   head.copy(buf, 0, 0, 8);
@@ -118,33 +119,46 @@ function pack(slot, head, raw, blocks) {
 }
 
 // translations: Map(row id -> text). Writes the entries, updates info.slot; returns counts.
-export function installRadio(root, info, translations) {
+export async function installRadio(root, info, translations) {
   const { f, slot } = openSlot(root);
   const fd = fs.openSync(f.dat, 'r+');
   const result = { rows: 0, tooLong: [] }; // tooLong: ids of the lines that stayed as they were
   info.slot ||= {};
   try {
     for (const e of radioEntries(root, info, fd, slot)) {
-      const wanted = [];
+      // new lines of the changed blocks, with the ids of their translated lines
+      const wanted = new Map(), idsOf = new Map();
       e.pt.forEach((b, bi) => {
         const lines = b.lines.map((t, li) => translations.get(rowId(e.rec.index, bi, li)) ?? t);
-        if (lines.every((t, li) => t === b.lines[li])) return;
         const ids = lines.map((t, li) => (t !== b.lines[li] ? rowId(e.rec.index, bi, li) : null)).filter(Boolean);
-        if (gttBytes(lines) > b.room) { result.tooLong.push(...ids); return; }
-        wanted.push({ b, lines, grow: gttBytes(lines) - gttBytes(b.lines), ids });
+        if (!ids.length) return;
+        wanted.set(b, lines);
+        idsOf.set(b, ids);
       });
       const blocks = e.rec.end - e.rec.start;
       let enc = null;
-      // if the entry no longer fits its place, leave out the blocks that grew the most until it does
-      wanted.sort((x, y) => x.grow - y.grow);
-      while (wanted.length) {
-        const raw = Buffer.from(e.raw);
-        for (const w of wanted) writeGtt(raw, w.b, w.lines);
-        enc = pack(slot, e.head, raw, blocks);
-        if (enc) break;
-        result.tooLong.push(...wanted.pop().ids);
+      const items = entryItems(e.raw);
+      const byItem = new Map();
+      for (const b of e.pt) {
+        const i = items ? itemAt(items, b.at) : 0;
+        if (!byItem.has(i)) byItem.set(i, []);
+        byItem.get(i).push(b);
       }
-      if (!wanted.length || !enc) {
+      // if the entry no longer fits its place after compression, leave out the blocks that grew the most
+      const order = [...wanted.keys()].sort((x, y) => (Buffer.byteLength(wanted.get(x).join('')) - Buffer.byteLength(x.lines.join(''))) - (Buffer.byteLength(wanted.get(y).join('')) - Buffer.byteLength(y.lines.join(''))));
+      let skipped = [];
+      while (wanted.size) {
+        const raw = Buffer.from(e.raw);
+        skipped = [];
+        for (const list of byItem.values()) skipped.push(...layoutItem(raw, list, wanted));
+        enc = await pack(slot, e.head, raw, blocks);
+        if (enc) break;
+        const drop = order.pop();
+        result.tooLong.push(...idsOf.get(drop));
+        wanted.delete(drop);
+      }
+      for (const b of skipped) { result.tooLong.push(...idsOf.get(b)); wanted.delete(b); }
+      if (!wanted.size || !enc) {
         if (info.slot[e.rec.index]) { // nothing of ours any more: put the original back
           fs.writeSync(fd, e.original.bytes, 0, e.original.bytes.length, e.rec.start * BLOCK);
           delete info.slot[e.rec.index];
@@ -157,7 +171,7 @@ export function installRadio(root, info, translations) {
       }
       fs.writeSync(fd, enc, 0, enc.length, e.rec.start * BLOCK);
       info.slot[e.rec.index] = { start: e.rec.start, blocks, originalHash: sha1(e.original.bytes), installedHash: sha1(enc) };
-      result.rows += wanted.reduce((n, w) => n + w.ids.length, 0);
+      result.rows += [...wanted.values()].length && [...wanted.keys()].reduce((n, b) => n + idsOf.get(b).length, 0);
     }
   } finally {
     fs.closeSync(fd);

@@ -10,7 +10,9 @@
 //                                                      shows their Spanish slot (rewritten in place)
 //   EXLANG/disc0_rel/002aba34.DAT                    - in-mission radio lines (radio.js; changed entries
 //                                                      are written over their own blocks)
-//   EXLANG/disc0_rel/0076531d.DAT                    - briefing and cassette tape subtitles (tapes.js)
+//   EXLANG/disc0_rel/0076531d.DAT                    - briefing and cassette tape subtitles (tapes.js;
+//                                                      longer tapes grow and move the later records)
+//   EXLANG/disc0_rel/009645fa.PDT (4 entries)        - the tape positions (tapeIndex.js, written in place)
 // The six Turkish capitals are written as the ASCII characters _ \ } { ^ | (see pwText.js), which
 // both kinds of fonts draw as the Turkish letters after the font patch.
 // Originals are copied to <game>/turkce_yama/yedek/ on the first install and put back by "uninstall".
@@ -24,6 +26,7 @@ import { patchXprFont, patchMenuTxp } from './fonts.js';
 import { encodeForGame, isTranslatablePw } from '../../src/utils/mgspw/pwText.js';
 import { readRadioSource, installRadio, radioStatus, uninstallRadio } from './radio.js';
 import { TAPES_REL, readTapeRows, patchTapes } from './tapes.js';
+import { installTapeIndex, tapeIndexStatus, uninstallTapeIndex } from './tapeIndex.js';
 
 export const PATCH_DIR = 'turkce_yama';
 const INFO_FILE = 'turkce_yama.json';
@@ -141,13 +144,14 @@ export function status(root) {
   text.mlg = { installed: mlgFiles.some((rel) => files[rel].installed), replaced: mlgFiles.some((rel) => files[rel].replaced), rows: info?.rows?.mlg || 0 };
   const radio = radioStatus(root, info);
   text.radio = { ...radio, rows: info?.rows?.radio || 0 };
-  text.tapes = { ...(files[TAPES_REL] || { installed: false, replaced: false }), rows: info?.rows?.tapes || 0 };
+  const tapeFile = files[TAPES_REL] || { installed: false, replaced: false }, tapeIndex = tapeIndexStatus(root, info);
+  text.tapes = { installed: tapeFile.installed, replaced: tapeFile.replaced || tapeIndex.replaced, rows: info?.rows?.tapes || 0 };
   return {
     installedAt: info?.installedAt || null,
     text,
     fontsInstalled: [...FONT_FILES, ...MENU_FONT_FILES].every((rel) => files[rel].installed),
-    installed: Object.values(files).some((f) => f.installed) || radio.installed,
-    replaced: Object.values(files).some((f) => f.replaced) || radio.replaced,
+    installed: Object.values(files).some((f) => f.installed) || radio.installed || tapeIndex.installed,
+    replaced: Object.values(files).some((f) => f.replaced) || radio.replaced || tapeIndex.replaced,
   };
 }
 
@@ -161,7 +165,7 @@ function writeFile(p, info, rel, original, out) {
 }
 
 // input = { story: [{ id, text }], items: [...], help: [...] }
-export function install(root, input) {
+export async function install(root, input) {
   const p = gamePaths(root);
   const info = readInfo(p) || { tool: 'Game Translator - METAL GEAR SOLID PEACE WALKER Türkçe Yama', files: {}, rows: {} };
   info.files ||= {};
@@ -207,7 +211,7 @@ export function install(root, input) {
   const radioList = Array.isArray(input?.radio) ? input.radio : [];
   // (a line break typed in the editor becomes the game's "\n" code)
   const radioText = (t) => t.replace(/\r\n|\n/g, '\\n');
-  const radio = installRadio(root, info, new Map(radioList.filter((t) => typeof t?.text === 'string' && t.text.trim()).map((t) => [t.id, radioText(t.text)])));
+  const radio = await installRadio(root, info, new Map(radioList.filter((t) => typeof t?.text === 'string' && t.text.trim()).map((t) => [t.id, radioText(t.text)])));
   if (radio.rows || radio.tooLong.length) { info.rows.radio = radio.rows; result.radio = { rows: radio.rows, tooLong: radio.tooLong }; }
 
   // briefing and cassette tape subtitles (normal font: Turkish letters as they are)
@@ -216,9 +220,12 @@ export function install(root, input) {
     const original = loadOriginal(p, info, TAPES_REL);
     const tapes = patchTapes(original.bytes, new Map(tapeList.filter((t) => typeof t?.text === 'string' && t.text.trim()).map((t) => [t.id, t.text])));
     if (tapes.rows) {
+      // the game finds the records through STAGEDAT: point it at the moved records first
+      await installTapeIndex(root, info, original.bytes, tapes.data);
       writeFile(p, info, TAPES_REL, original, tapes.data);
       info.rows.tapes = tapes.rows;
-    } else if (original.fromBackup) { // no tape translation any more: put the original back
+    } else if (original.fromBackup) { // no tape translation any more: put the originals back
+      await installTapeIndex(root, info, original.bytes, original.bytes);
       fs.writeFileSync(abs(p.root, TAPES_REL), original.bytes);
       delete info.files[TAPES_REL];
       info.rows.tapes = 0;
@@ -251,6 +258,8 @@ export function uninstall(root) {
   const restored = [];
   const radio = uninstallRadio(root, info);
   if (radio) restored.push(`${radio} telsiz arşivi parçası`);
+  const tapeIndex = uninstallTapeIndex(root, info);
+  if (tapeIndex) restored.push(`${tapeIndex} kaset dizini girdisi`);
   for (const [rel, mine] of Object.entries(info?.files || {})) {
     const target = abs(root, rel);
     if (!fs.existsSync(target) || sha1(fs.readFileSync(target)) !== mine.installedHash) continue; // Steam put the original back

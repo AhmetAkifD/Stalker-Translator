@@ -167,7 +167,7 @@ export function createEditorSource(dir, file, rows, extras) {
   return {
     ...extras,
     // the check also gets the Portuguese line: it tells whether the game draws the row with a pixel font
-    check: extras.check && ((original, translation) => extras.check(original, translation, { pt: ptOf.get(original), maxBytes: roomOf.get(original), radio: file.key === 'radio' || file.key === 'tapes' })),
+    check: extras.check && ((original, translation) => extras.check(original, translation, { pt: ptOf.get(original), maxBytes: roomOf.get(original), radio: file.key === 'radio' || file.key === 'tapes', tape: file.key === 'tapes' })),
     load: async () => {
       const tr = matchTranslations(rows, await readTranslations(dir, file.key));
       shared = new Map(mine.filter((r) => !tr.get(r.id).own && tr.get(r.id).tr.trim()).map((r) => [r.id, tr.get(r.id).tr]));
@@ -179,7 +179,7 @@ export function createEditorSource(dir, file, rows, extras) {
           copy ? `kopya #${copy}` : null,
           r.en ? null : (r.spanish ? 'İngilizcesi yok, İspanyolca gösteriliyor' : 'İngilizcesi yok, Portekizce gösteriliyor'),
           room ? `en fazla ${room} bayt` : null,
-          r.maxBytes ? null : isPixelCoded(r.pt) ? 'köşeli font' : isPixelFontText(sourceText(r)) ? 'büyük harf' : null,
+          file.key === 'radio' || file.key === 'tapes' ? null : isPixelCoded(r.pt) ? 'köşeli font' : isPixelFontText(sourceText(r)) ? 'büyük harf' : null,
         ].filter(Boolean);
         return {
           id: r.id,

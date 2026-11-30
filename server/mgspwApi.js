@@ -89,7 +89,7 @@ export default function mgspwApi() {
       case '/source': return readSource(await requireGame(body));
       case '/install': {
         const root = await requireGame(body, { closed: true });
-        return { ok: true, ...install(root, body.files && typeof body.files === 'object' ? body.files : {}) };
+        return { ok: true, ...(await install(root, body.files && typeof body.files === 'object' ? body.files : {})) };
       }
       case '/save-request': return saveToDesktop(body);
       case '/uninstall': return { ok: true, restored: uninstall(await requireGame(body, { closed: true })) };

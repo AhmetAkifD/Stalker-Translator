@@ -10,6 +10,10 @@
 // Blocks follow each other on 16-byte boundaries. In the Portuguese entries the six language offsets of a
 // line are all the same. A longer text may also use the alignment gap up to the next block, which keeps
 // every block where it is.
+// The game finds the blocks by their place inside their item (mission data in STAGEDAT points at them), so
+// blocks never move. A line's text, however, may be anywhere after its block's text base (the offsets are
+// u16 from there): tested in game, a text written into free space of a later block of the same item is
+// shown. layoutItem() uses that for texts that do not fit their own block.
 const REC = 0x14;
 
 const parseBlock = (raw, at, lang) => {
@@ -25,7 +29,7 @@ const parseBlock = (raw, at, lang) => {
     if (!offs.every((o) => o === offs[0])) portuguese = false;
     const start = at + head + offs[lang];
     let end = start;
-    while (end < at + size && raw[end] !== 0) end++;
+    while (end < raw.length && raw[end] !== 0) end++; // (a text may lie outside its block, see layoutItem)
     lines.push(raw.toString('utf8', start, end));
   }
   return { at, n, head, size, lines, portuguese };
@@ -72,4 +76,55 @@ export function writeGtt(raw, block, lines) {
   });
   raw.writeUInt32LE(size, block.at + 12);
   return true;
+}
+
+const writeLines = (raw, block, lines, at) => {
+  const base = block.at + block.head;
+  let pos = at;
+  lines.forEach((text, i) => {
+    const r = block.at + 0x10 + REC * i;
+    const o = pos - base;
+    raw.writeUInt16LE(o, r + 6);
+    for (let k = 0; k < 6; k++) raw.writeUInt16LE(o, r + 8 + 2 * k);
+    pos += raw.write(text, pos, 'utf8');
+    raw[pos++] = 0;
+  });
+  return pos;
+};
+
+// Writes new lines for the blocks of one item (blocks in order, all in the same item; wanted: Map(block ->
+// lines)). A block whose lines fit its own room is written in place; the others get their text in free
+// space after their own base (left by shorter texts or by moved blocks), the latest block first. A block
+// that finds no space keeps its original lines. Returns the blocks that kept their original lines.
+export function layoutItem(raw, blocks, wanted) {
+  const gaps = []; // [start, end) free bytes
+  const moving = [];
+  for (const b of blocks) {
+    const base = b.at + b.head, end = base + b.room;
+    const lines = wanted.get(b) || b.lines;
+    if (gttBytes(lines) <= b.room) {
+      const pos = writeLines(raw, b, lines, base);
+      raw.fill(0, pos, end);
+      raw.writeUInt32LE(Math.max(b.size, pos - b.at), b.at + 12);
+      if (end > pos) gaps.push([pos, end]);
+    } else {
+      raw.fill(0, base, end);
+      gaps.push([base, end]);
+      moving.push(b);
+    }
+  }
+  const failed = [];
+  for (const b of moving.reverse()) {
+    const base = b.at + b.head, lines = wanted.get(b), need = gttBytes(lines);
+    let best = null;
+    for (const g of gaps) if (g[0] >= base && g[1] - g[0] >= need && g[0] + need - base <= 0xffff && (!best || g[0] < best[0])) best = g;
+    if (best) { best[0] = writeLines(raw, b, lines, best[0]); continue; }
+    // no space after it: the original text goes back into its own area (still free: only blocks with an
+    // earlier base, placed after this one, could use it)
+    const own = gaps.find((g) => g[0] === base);
+    const pos = writeLines(raw, b, b.lines, base);
+    if (own) own[0] = pos;
+    failed.push(b);
+  }
+  return failed;
 }

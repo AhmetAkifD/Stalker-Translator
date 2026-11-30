@@ -1,16 +1,18 @@
 // Briefing and cassette tape subtitles of PEACE WALKER: mgspw/EXLANG/disc0_rel/0076531d.DAT.
 //
-// The file is XORed with the usual key stream (nameHash('0076531d')), but the stream restarts at the
-// start of the 4 KB page where each item begins (an item starting mid-page uses the stream from its
-// offset inside that page). A tape's text block:
-//   0x00 "oEbN" ffffffff ffffffff   0x0C u32 size (the block ends at 0x0C + size)
-//   0x14 u32 f5 (lines start at 0x0C + f5)   0x20 u32 offset of each line (from the line base)
-//   lines: UTF-8, NUL-terminated, with real line breaks
-// followed by its timing block (which names the voice file, e.g. "v_bri_kaz0010_000_0").
+// The file is nothing but tape records, one after the other (no index): every record is
+//   text block   0x00 "oEbN" ffffffff ffffffff   0x0C u32 size (the block ends at 0x0C + size)
+//                0x10 u32 0x14   0x14 u32 f5 (lines start at 0x0C + f5)   0x18 u32 size - 4   0x1C u32 0
+//                0x20 u32 offset of each line (from the line base); lines: UTF-8, NUL-terminated, with real
+//                line breaks, padded to 4 bytes, then 4 zero bytes
+//   timing block u32 0, u32 size, data (names the voice file, e.g. "v_bri_kaz0010_000_0")
+//   zero padding to the next 16-byte boundary
+// Each record is XORed with the key stream (nameHash('0076531d')) taken from (record start % 4 KB), so a
+// record moved to another place is encrypted again for its new position.
 // The file holds two parts; each has the same tapes in six language regions in the same order
 // (ja, en, fr, de, it, pt), so the n-th Portuguese block of a part pairs with its n-th English block.
-// The Portuguese text fills its block completely and the next item follows almost at once, so a
-// translation is written in place and must not be longer (in UTF-8 bytes) than the Portuguese of its tape.
+// The PC version's Portuguese file is 24 KB longer than the original and its records sit at other places,
+// so the game walks the records: a longer translation grows its record and every later record moves.
 import { nameHash, KeyStream } from './crypto.js';
 
 export const TAPES_REL = 'mgspw/EXLANG/disc0_rel/0076531d.DAT';
@@ -110,13 +112,11 @@ export function tapeBlocks(bytes) {
 const rowId = (tape, li) => `tape:${tape}:${li}`;
 const bytesOf = (lines) => lines.reduce((s, t) => s + Buffer.byteLength(t, 'utf8') + 1, 0);
 
-// Rows for the page: [{ id, group, msg, en, pt, translatable, maxBytes, voice }]
+// Rows for the page: [{ id, group, msg, en, pt, translatable }] (no length limit: records grow)
 export function readTapeRows(bytes) {
   const rows = [];
   for (const t of tapeBlocks(bytes)) {
-    const ptBytes = bytesOf(t.pt.lines);
     t.pt.lines.forEach((text, li) => {
-      const own = Buffer.byteLength(text, 'utf8') + 1;
       const en = t.en.lines[li] || '';
       rows.push({
         id: rowId(t.id, li),
@@ -125,44 +125,79 @@ export function readTapeRows(bytes) {
         en,
         pt: text,
         translatable: /[A-Za-zÀ-ÿ]/.test(text) && !/dummy\. not used/i.test(en),
-        // the tape's room is shared by its lines: each line gets its Portuguese share
-        maxBytes: Math.max(own - 1, Math.floor((t.pt.room * own) / ptBytes) - 1),
       });
     });
   }
   return rows;
 }
 
-// Writes the translations (Map(row id -> text)) into a copy of the file. Returns { data, rows, tooLong }.
-export function patchTapes(original, translations) {
-  const data = Buffer.from(original);
+// Start of every record, in file order.
+export function recordStarts(bytes) {
   const ks = keyStream();
-  const result = { rows: 0, tooLong: [] };
+  const out = [];
+  for (let q = 0; q + 0x20 <= bytes.length; q += 4) {
+    if (((bytes.readUInt32LE(q) ^ ks.readUInt32LE(q % PAGE)) >>> 0) !== MAGIC) continue;
+    if (((bytes.readUInt32LE(q + 4) ^ ks.readUInt32LE((q % PAGE) + 4)) >>> 0) !== 0xffffffff) continue;
+    out.push(q);
+  }
+  return out;
+}
+
+const align = (n, a) => Math.ceil(n / a) * a;
+
+// A record's text block with new lines (header and timing block kept).
+function rebuildRecord(plain, lines) {
+  const size = plain.readUInt32LE(0x0c), total = 0x0c + size;
+  const base = 0x0c + plain.readUInt32LE(0x14);
+  const timingEnd = total + 8 + plain.readUInt32LE(total + 4);
+  const textEnd = base + bytesOf(lines);
+  const newTotal = align(textEnd, 4) + 4;
+  const out = Buffer.alloc(align(newTotal + (timingEnd - total), 16));
+  plain.copy(out, 0, 0, base);
+  out.writeUInt32LE(newTotal - 0x0c, 0x0c);
+  out.writeUInt32LE(newTotal - 0x0c - 4, 0x18);
+  let pos = 0;
+  lines.forEach((text, li) => {
+    out.writeUInt32LE(pos, 0x20 + 4 * li);
+    pos += out.write(text, base + pos, 'utf8') + 1;
+  });
+  plain.copy(out, newTotal, total, timingEnd);
+  return out;
+}
+
+// Writes the translations (Map(row id -> text)) into a new copy of the file: changed records are rebuilt,
+// later records move and are encrypted for their new place. Returns { data, rows, tooLong: [] }.
+export function patchTapes(original, translations) {
+  const ks = keyStream();
+  const changed = new Map(); // record start -> new lines
+  let rows = 0;
   for (const t of tapeBlocks(original)) {
     const b = t.pt;
-    const ids = [];
+    let n = 0;
     const lines = b.lines.map((orig, li) => {
       const tr = translations.get(rowId(t.id, li));
       if (tr === undefined) return orig;
-      ids.push(rowId(t.id, li));
+      n++;
       let text = tr.replace(/\r\n/g, '\n');
       if (orig.endsWith('\n') && !text.endsWith('\n')) text += '\n'; // every line of a tape ends with a line break
       return text;
     });
-    if (!ids.length) continue;
-    if (bytesOf(lines) > b.room) { result.tooLong.push(...ids); continue; }
-    const plain = xorAt(original, b.at, b.total);
-    plain.fill(0, b.base, b.total);
-    let pos = 0;
-    lines.forEach((text, li) => {
-      plain.writeUInt32LE(pos, 0x20 + 4 * li);
-      const bb = Buffer.from(text, 'utf8');
-      bb.copy(plain, b.base + pos);
-      pos += bb.length + 1;
-    });
-    const k = b.at % PAGE;
-    for (let i = 0; i < b.total; i++) data[b.at + i] = plain[i] ^ ks[k + i];
-    result.rows += ids.length;
+    if (n) { changed.set(b.at, lines); rows += n; }
   }
-  return { data, ...result };
+  if (!rows) return { data: Buffer.from(original), rows: 0, tooLong: [] };
+  const starts = recordStarts(original);
+  const parts = [];
+  let at = 0;
+  starts.forEach((q, i) => {
+    const end = i + 1 < starts.length ? starts[i + 1] : original.length;
+    const k = q % PAGE;
+    const plain = Buffer.alloc(end - q);
+    for (let j = 0; j < plain.length; j++) plain[j] = original[q + j] ^ ks[k + j];
+    const rec = changed.has(q) ? rebuildRecord(plain, changed.get(q)) : plain;
+    const nk = at % PAGE;
+    for (let j = 0; j < rec.length; j++) rec[j] ^= ks[nk + j];
+    parts.push(rec);
+    at += rec.length;
+  });
+  return { data: Buffer.concat(parts), rows, tooLong: [] };
 }
