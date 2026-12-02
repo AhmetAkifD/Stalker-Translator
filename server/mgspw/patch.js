@@ -148,6 +148,7 @@ export function status(root) {
   text.tapes = { installed: tapeFile.installed, replaced: tapeFile.replaced || tapeIndex.replaced, rows: info?.rows?.tapes || 0 };
   return {
     installedAt: info?.installedAt || null,
+    patchType: info?.patchType || 'api',
     text,
     fontsInstalled: [...FONT_FILES, ...MENU_FONT_FILES].every((rel) => files[rel].installed),
     installed: Object.values(files).some((f) => f.installed) || radio.installed || tapeIndex.installed,
@@ -165,7 +166,7 @@ function writeFile(p, info, rel, original, out) {
 }
 
 // input = { story: [{ id, text }], items: [...], help: [...] }
-export async function install(root, input) {
+export async function install(root, input, patchType = 'api') {
   const p = gamePaths(root);
   const info = readInfo(p) || { tool: 'Game Translator - METAL GEAR SOLID PEACE WALKER Türkçe Yama', files: {}, rows: {} };
   info.files ||= {};
@@ -247,6 +248,7 @@ export async function install(root, input) {
     if (r.changed) { writeFile(p, info, rel, original, r.data); fonts++; }
   }
   info.installedAt = new Date().toISOString();
+  info.patchType = patchType;
   fs.mkdirSync(p.patchDir, { recursive: true });
   fs.writeFileSync(p.info, JSON.stringify(info, null, 2), 'utf8');
   return { files: result, fonts };

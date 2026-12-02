@@ -14,7 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import crypto from 'node:crypto';
-import { zlibAsync } from '@gfx/zopfli';
+import { zopfliZlib } from './zopfli.js';
 import { pdtEntries, pdtRead } from './archives.js';
 import { KeyStream, Layer2 } from './crypto.js';
 import { recordStarts } from './tapes.js';
@@ -89,7 +89,7 @@ export async function installTapeIndex(root, info, originalTapes, newTapes) {
         if (original.fromBackup) { fs.writeSync(fd, original.bytes, 0, original.bytes.length, en.offset); delete info.stagedat[i]; }
         continue;
       }
-      const comp = Buffer.from(await zlibAsync(out, { numiterations: 15 }));
+      const comp = await zopfliZlib(out);
       if (!zlib.inflateSync(comp).equals(out)) throw new Error('STAGEDAT girdisi sıkıştırılamadı.');
       if (4 + comp.length > en.size) throw new Error(`STAGEDAT girdisi ${i} yerine sığmadı.`);
       const entry = Buffer.alloc(en.size); // same size: the table stays as it is

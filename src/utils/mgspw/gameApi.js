@@ -21,7 +21,8 @@ export const getStatus = (gamePath) => call('/status', { gamePath });
 // The first call reads the English texts from the game archives (~15 s); later calls are cached.
 export const getSource = (gamePath) => call('/source', { gamePath });
 // files = { story: [{ id, text }], items: [...], help: [...] }
-export const installPatch = (gamePath, files) => call('/install', { gamePath, files });
+// patchType ('api' | 'manual') is only recorded, so the page can tell which patch is in the game
+export const installPatch = (gamePath, files, patchType) => call('/install', { gamePath, files, patchType });
 // Saves text to "<Desktop>/<name>_<time>.txt" -> { path }
 export const saveRequestFile = (name, text) => call('/save-request', { name, text });
 export const uninstallPatch =(gamePath) => call('/uninstall', { gamePath });

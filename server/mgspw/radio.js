@@ -14,7 +14,7 @@ import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import { nameHash, KeyStream, Layer2 } from './crypto.js';
 import { slotFiles, parseSlotKey, SLOT_NAME } from './slot.js';
-import { zlibAsync } from '@gfx/zopfli';
+import { zopfliZlib } from './zopfli.js';
 import { gttBlocks, layoutItem, GTT_LANG } from './gtt.js';
 import { entryItems, itemAt } from './slot.js';
 
@@ -106,7 +106,7 @@ export function readRadioSource(root, info) {
 // zlib first (fast); zopfli (smaller, ~2 s per entry) only when zlib does not fit
 async function pack(slot, head, raw, blocks) {
   let comp = zlib.deflateSync(raw, { level: 9 });
-  if (16 + comp.length > blocks * BLOCK) comp = Buffer.from(await zlibAsync(raw, { numiterations: 15 }));
+  if (16 + comp.length > blocks * BLOCK) comp = await zopfliZlib(raw);
   if (16 + comp.length > blocks * BLOCK) return null;
   const buf = Buffer.alloc(blocks * BLOCK);
   head.copy(buf, 0, 0, 8);

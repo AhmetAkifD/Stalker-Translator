@@ -22,6 +22,50 @@ export const GROUPS = {
   tapes: { title: 'Kasetler ve brifingler', hint: 'EXLANG/disc0_rel/0076531d.DAT' },
 };
 
+// Two separate sets of translations ("patch types"): the API patch is kept in the working folder itself,
+// the subscription patch (translated by hand in the Gemini app) in its "abonelik" subfolder, with the same
+// file names. The glossary is shared (working folder).
+export const PATCH_TYPES = {
+  api: { title: 'API yaması', short: 'API' },
+  manual: { title: 'Abonelik yaması', short: 'Abonelik' },
+};
+export const MANUAL_DIR = 'abonelik';
+export const translationDir = (root, type) => (type === 'manual' ? root.getDirectoryHandle(MANUAL_DIR, { create: true }) : Promise.resolve(root));
+
+const CONTEXT_TITLES = {
+  story: 'Story, missions and interface',
+  items: 'Items, menus and descriptions',
+  help: 'Short help texts',
+  radio: 'In-mission codec lines',
+  mlg: 'Other texts',
+  tapes: 'Briefings and cassette tapes',
+};
+
+// Reference file for the Gemini app: the whole English text of the game (each text once), grouped by
+// file and conversation. It is attached to the chat; the requests themselves are the API requests.
+export function buildContextText(sources) {
+  const seen = new Set();
+  const out = [
+    'METAL GEAR SOLID PEACE WALKER - complete English text of the game, for reference only.',
+    'Do NOT translate this file. Use it only to understand the story, the characters, the situations and the',
+    'terms, so that the requested lines are translated consistently. Requests come as separate messages.',
+    '',
+  ];
+  for (const [key, title] of Object.entries(CONTEXT_TITLES)) {
+    const rows = sources[key] || [];
+    out.push('', `===== ${title} =====`);
+    let group = null;
+    for (const r of rows) {
+      const t = sourceText(r).trim();
+      if (!t || !r.translatable || seen.has(t)) continue;
+      seen.add(t);
+      if (r.group !== group) { if (group !== null) out.push(''); group = r.group; }
+      out.push(t.replace(/\r?\n/g, ' / '));
+    }
+  }
+  return out.join('\n');
+}
+
 const PAGE_TARGET = 120; // rows per sidebar page (whole text groups are kept together when possible)
 const PAGE_MAX = 200;
 

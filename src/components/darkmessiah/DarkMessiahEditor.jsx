@@ -4,12 +4,34 @@ import { createDarkMessiahSource } from '../../utils/darkmessiah/workspace';
 import { translateRowsInBulk, splitIntoChunks, toEntries } from '../../utils/bulkTranslate';
 import { checkFormatting, DM_FORMAT_RULES } from '../../utils/darkmessiah/valveLocalization';
 import { createFallbackRunner } from '../../utils/aiFallback';
-import { Save, Loader2, Zap, Copy, Check, BookOpen, Search, AlertTriangle, ChevronLeft, ChevronRight, Square, Calculator, Link2, FileText } from 'lucide-react';
+import { Save, Loader2, Zap, Copy, Check, BookOpen, Search, AlertTriangle, ChevronLeft, ChevronRight, Square, Calculator, Link2, FileText, ClipboardCopy, ClipboardPaste, X } from 'lucide-react';
 import { handleTranslationTab, TRANSLATION_FIELD } from '../../utils/translationFieldNav';
 
 const fmt = (n) => Number(n || 0).toLocaleString('tr-TR');
 
 const PAGE_SIZE = 50;
+
+// Reads {"r0": "...", "r1": "..."} whose values may contain unescaped quotes: each value runs from its key to
+// the last quote before the next `, "rN":` (or the closing brace). Returns null when no key is found.
+function parseLooseKeyed(text) {
+  const keyRe = /"(r\d+)"\s*:\s*"/g;
+  const keys = [...text.matchAll(keyRe)];
+  if (!keys.length) return null;
+  const out = {};
+  keys.forEach((m, i) => {
+    const start = m.index + m[0].length;
+    const stop = i + 1 < keys.length ? keys[i + 1].index : text.length;
+    const chunk = text.slice(start, stop);
+    const end = chunk.lastIndexOf('"');
+    if (end < 0) return;
+    const raw = chunk.slice(0, end);
+    let value;
+    try { value = JSON.parse(`"${raw.replace(/\\"/g, '"').replace(/"/g, '\\"')}"`); } // bare and escaped quotes alike
+    catch { value = raw.replace(/\\n/g, '\n').replace(/\\"/g, '"').replace(/\\\\/g, '\\'); }
+    out[m[1]] = value;
+  });
+  return out;
+}
 
 // Some game rows have an empty (or whitespace-only) English text, e.g. "Arantir_striking0" "".
 const isEmptyRow = (item) => !item.original.trim();
@@ -29,6 +51,9 @@ export default function DarkMessiahEditor({
   fallbackModels = [],
   thinking, // optional thinking level sent with every request (undefined: the model's default)
   onSaveRequest, // optional async (name, text) => path: shows a button that saves the bulk request as text (not sent)
+  // optional: translate by hand in another AI app (no API): { onSaveContext: async () => path }. The request is
+  // copied (same text the API would get), the answer is pasted back and matched by the same row IDs.
+  manual = null,
   glossary = [],
   onOpenGlossary = () => {},
   onSaved = () => {},
@@ -284,6 +309,73 @@ export default function DarkMessiahEditor({
     }
   };
 
+  // ---- manual mode: copy the request, paste the answer ----
+  const pendingKey = `manual-request:${file?.id || 'file'}`;
+  const [pending, setPending] = useState(() => { try { return JSON.parse(localStorage.getItem(pendingKey) || 'null'); } catch { return null; } });
+  useEffect(() => { try { setPending(JSON.parse(localStorage.getItem(pendingKey) || 'null')); } catch { setPending(null); } }, [pendingKey]);
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const [pasteText, setPasteText] = useState('');
+  const [manualBusy, setManualBusy] = useState(false);
+
+  const handleCopyRequest = async () => {
+    const todo = todoRows;
+    if (todo.length === 0) return alert('Bu görünümde çevrilecek satır yok.');
+    const chunks = splitIntoChunks(todo);
+    const chunk = chunks[0];
+    const r = buildKeyedRequest(toEntries(chunk), fullPrompt, selectedModel, glossary, contextFor ? contextFor(chunk) : '', thinking);
+    try {
+      await navigator.clipboard.writeText(r.body.contents[0].parts[0].text);
+    } catch (err) {
+      return alert('Panoya kopyalanamadı: ' + err.message);
+    }
+    const p = { ids: chunk.map((b) => b.id), at: Date.now() };
+    try { localStorage.setItem(pendingKey, JSON.stringify(p)); } catch { /* storage unavailable */ }
+    setPending(p);
+    alert(`İstek panoya kopyalandı: ${chunk.length} satır${chunks.length > 1 ? ` (görünümdeki ${todo.length} satırın ilk parçası; cevabı yapıştırdıktan sonra kalanlar için tekrar kopyalayın)` : ''}.\n\nGemini'ye yapıştırın (bağlam dosyasını da ekleyin), cevabı "Cevabı Yapıştır" ile geri getirin.`);
+  };
+
+  // The answer as Gemini wrote it: code fences and any text around the JSON object are skipped.
+  const handleApplyAnswer = () => {
+    if (!pending) return alert('Önce "İsteği Kopyala" ile bir istek hazırlayın.');
+    let t = pasteText.trim().replace(/^```[a-zA-Z]*\s*/, '').replace(/\s*```\s*$/, '');
+    const a = t.indexOf('{'), b = t.lastIndexOf('}');
+    if (a < 0 || b < a) return alert('Cevapta bir JSON nesnesi bulunamadı.');
+    let parsed;
+    try {
+      parsed = JSON.parse(t.slice(a, b + 1));
+    } catch (err) {
+      // Chat apps often show (and copy) the answer with the backslashes of \" removed, so quotes inside a
+      // text are bare. The keys are known ("r0", "r1", ...): split at them and read each value on its own.
+      parsed = parseLooseKeyed(t.slice(a, b + 1));
+      if (!parsed) return alert('Cevap okunamadı (JSON bozuk): ' + err.message);
+    }
+    const map = new Map();
+    pending.ids.forEach((id, k) => {
+      const v = parsed['r' + k];
+      if (typeof v === 'string' && v.trim() && items.some((it) => it.id === id)) map.set(id, v);
+    });
+    if (!map.size) return alert('Cevaptaki anahtarlar bu isteğin satırlarıyla eşleşmedi.');
+    updateTranslations(map, true);
+    const missing = pending.ids.length - map.size;
+    try { localStorage.removeItem(pendingKey); } catch { /* ignore */ }
+    setPending(null);
+    setPasteOpen(false);
+    setPasteText('');
+    alert(`${map.size} satır yerleştirildi${missing ? `, ${missing} satır cevapta yoktu (boş kaldı)` : ''}. Kaydetmeyi unutmayın.`);
+  };
+
+  const handleSaveContext = async () => {
+    setManualBusy(true);
+    try {
+      const where = await manual.onSaveContext();
+      alert(`Bağlam dosyası kaydedildi:\n${where}\n\nGemini'de sohbete bu dosyayı ekleyin; aynı sohbette birden çok istek gönderebilirsiniz.`);
+    } catch (err) {
+      alert('Bağlam dosyası kaydedilemedi: ' + err.message);
+    } finally {
+      setManualBusy(false);
+    }
+  };
+
   const handleStop = () => {
     abortRef.current = true;
     controllerRef.current?.abort();
@@ -355,7 +447,35 @@ export default function DarkMessiahEditor({
           </div>
 
           <div className="flex items-center gap-3">
-            {!bulk && todoRows.length > 0 && (
+            {manual && (
+              <>
+                <button
+                  onClick={handleSaveContext}
+                  disabled={manualBusy}
+                  title="Oyunun bütün İngilizce metnini masaüstüne kaydeder; Gemini sohbetine dosya olarak ekleyin"
+                  className="flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-md bg-gray-100 text-gray-700 font-medium hover:bg-gray-200 disabled:opacity-50"
+                >
+                  {manualBusy ? <Loader2 size={13} className="animate-spin" /> : <FileText size={13} />} Bağlam Dosyası
+                </button>
+                <button
+                  onClick={handleCopyRequest}
+                  disabled={todoRows.length === 0}
+                  title="API'ye gidecek isteğin aynısını panoya kopyalar (görünümdeki çevrilmemiş satırlar)"
+                  className="flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-md bg-gray-100 text-gray-700 font-medium hover:bg-gray-200 disabled:opacity-50"
+                >
+                  <ClipboardCopy size={13} /> İsteği Kopyala
+                </button>
+                <button
+                  onClick={() => setPasteOpen(true)}
+                  disabled={!pending}
+                  title={pending ? `Bekleyen istek: ${pending.ids.length} satır` : 'Önce "İsteği Kopyala"'}
+                  className="flex items-center gap-1.5 bg-gradient-to-r from-red-600 to-orange-600 hover:from-red-700 hover:to-orange-700 text-white px-3 py-1.5 rounded-md text-sm font-bold shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <ClipboardPaste size={16} /> Cevabı Yapıştır{pending ? ` (${pending.ids.length})` : ''}
+                </button>
+              </>
+            )}
+            {!manual && !bulk && todoRows.length > 0 && (
               tokenEstimate?.loading ? (
                 <span className="flex items-center gap-1.5 text-xs text-gray-500 px-2">
                   <Loader2 size={12} className="animate-spin" /> Hesaplanıyor
@@ -379,7 +499,7 @@ export default function DarkMessiahEditor({
                 </button>
               )
             )}
-            {onSaveRequest && !bulk && (
+            {!manual && onSaveRequest && !bulk && (
               <button
                 onClick={handleSaveRequest}
                 disabled={savingRequest || todoRows.length === 0}
@@ -389,7 +509,7 @@ export default function DarkMessiahEditor({
                 {savingRequest ? <Loader2 size={13} className="animate-spin" /> : <FileText size={13} />} İsteği Kaydet
               </button>
             )}
-            {bulk ? (
+            {manual ? null : bulk ? (
               <button
                 onClick={handleStop}
                 title={`${bulk.requests}. API isteği bekleniyor${bulk.using ? ` (şu an: ${bulk.using})` : ''}`}
@@ -478,14 +598,14 @@ export default function DarkMessiahEditor({
                   <div className="w-1/2 p-4 min-w-0">
                     <div className="flex items-center justify-between mb-2">
                       <span className="text-[11px] font-bold text-red-700 uppercase tracking-wider">Türkçe</span>
-                      <button
+                      {!manual && <button
                         onClick={() => handleTranslateSingle(item)}
                         disabled={translatingId === item.id || !!bulk || !apiKey || isEmptyRow(item)}
                         className="text-xs bg-red-50 hover:bg-red-100 text-red-700 px-3 py-1 rounded-full font-semibold flex items-center gap-1 disabled:opacity-50"
                       >
                         {translatingId === item.id ? <Loader2 size={12} className="animate-spin" /> : <Zap size={12} className="fill-red-600" />}
                         Yapay Zeka
-                      </button>
+                      </button>}
                     </div>
                     <textarea
                       value={item.translation}
@@ -526,6 +646,22 @@ export default function DarkMessiahEditor({
           <button disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)} className="p-1 rounded hover:bg-gray-100 disabled:opacity-30"><ChevronLeft size={18} /></button>
           <span className="text-gray-600">Sayfa <b>{currentPage + 1}</b> / {pageCount} · {visible.length} satır</span>
           <button disabled={currentPage >= pageCount - 1} onClick={() => setPage(currentPage + 1)} className="p-1 rounded hover:bg-gray-100 disabled:opacity-30"><ChevronRight size={18} /></button>
+        </div>
+      )}
+      {pasteOpen && (
+        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onClick={() => setPasteOpen(false)}>
+          <div className="bg-white rounded-lg shadow-xl w-full max-w-3xl p-4 flex flex-col gap-3" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-gray-800">Gemini'nin cevabını yapıştırın</h3>
+              <button onClick={() => setPasteOpen(false)} className="text-gray-400 hover:text-gray-600"><X size={18} /></button>
+            </div>
+            <p className="text-xs text-gray-500">Bekleyen istek: {pending?.ids.length || 0} satır. Cevabı olduğu gibi yapıştırın; kod bloğu ve açıklamalar atlanır, satırlar "r0, r1 ..." anahtarlarıyla eşleşir.</p>
+            <textarea value={pasteText} onChange={(e) => setPasteText(e.target.value)} rows={14} className="w-full border border-gray-300 rounded-md p-2 font-mono text-xs" placeholder='{"r0": "...", "r1": "..."}' />
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setPasteOpen(false)} className="px-3 py-1.5 rounded-md text-sm bg-gray-100 hover:bg-gray-200">Vazgeç</button>
+              <button onClick={handleApplyAnswer} disabled={!pasteText.trim()} className="px-3 py-1.5 rounded-md text-sm font-bold bg-red-600 hover:bg-red-700 text-white disabled:opacity-50">Satırlara Yerleştir</button>
+            </div>
+          </div>
         </div>
       )}
     </div>

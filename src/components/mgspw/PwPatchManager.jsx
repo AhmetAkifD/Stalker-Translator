@@ -1,10 +1,10 @@
 import { useState, useEffect, useCallback } from 'react';
 import { getStatus, installPatch, uninstallPatch } from '../../utils/mgspw/gameApi';
-import { GROUPS, COPY_LIST_FILE } from '../../utils/mgspw/workspace';
+import { GROUPS, COPY_LIST_FILE, PATCH_TYPES, MANUAL_DIR } from '../../utils/mgspw/workspace';
 import { Download, Trash2, Loader2, CheckCircle2, XCircle, RefreshCw, AlertTriangle, Gamepad2, Info, Settings } from 'lucide-react';
 
 // `game` comes from useGamePath(); `collectPatch()` returns { story: [{ id, text }], items: [...], help: [...] }.
-export default function PwPatchManager({ hasWorkspace, collectPatch, progress, game, onOpenSettings, sourceError, sourceLoading }) {
+export default function PwPatchManager({ hasWorkspace, collectPatch, progress, game, onOpenSettings, sourceError, sourceLoading, patchType = 'api', onChangePatchType }) {
   const validation = game.validation;
   const [status, setStatus] = useState(null);
   const [busy, setBusy] = useState('');
@@ -44,7 +44,7 @@ export default function PwPatchManager({ hasWorkspace, collectPatch, progress, g
     const englishRows = Object.values(patch).reduce((s, rows) => s + rows.filter((r) => r.english).length, 0);
     const total = Object.values(patch).reduce((s, rows) => s + rows.length, 0) - englishRows;
     if (total === 0) throw new Error('Çalışma klasöründe henüz kaydedilmiş Türkçe satır yok.');
-    const res = await installPatch(validation.root, patch);
+    const res = await installPatch(validation.root, patch, patchType);
     const parts = Object.keys(res.files).map((k) => `${GROUPS[k]?.title || k}: ${patch[k].filter((r) => !r.english).length.toLocaleString('tr-TR')} satır`);
     const note = numbered ? ` Kopya satırlar numaralı kuruldu; liste çalışma klasöründe: ${COPY_LIST_FILE}.` : '';
     const englishNote = englishRows ? ` Çevrilmemiş ${englishRows.toLocaleString('tr-TR')} satır İngilizce yazıldı.` : '';
@@ -57,7 +57,7 @@ export default function PwPatchManager({ hasWorkspace, collectPatch, progress, g
       tooLong('tapes') ? `${tooLong('tapes').toLocaleString('tr-TR')} kaset/brifing satırı` : null,
     ].filter(Boolean).join(' ve ');
     const radioNoteText = radioNote ? ` Uyarı: ${radioNote} oyundaki alanına sığmadığı için Portekizce kaldı (düzenleyicide "Uyarılı" filtresiyle bulunur; kısaltın).` : '';
-    return `Yama kuruldu. ${parts.join(' · ')}.${englishNote}${radioNoteText}${note} Başlatıcıda dili "Português (Brasil)" seçin.`;
+    return `${PATCH_TYPES[patchType].title} kuruldu. ${parts.join(' · ')}.${englishNote}${radioNoteText}${note} Başlatıcıda dili "Português (Brasil)" seçin.`;
   });
 
   const handleUninstall = () => {
@@ -113,9 +113,33 @@ export default function PwPatchManager({ hasWorkspace, collectPatch, progress, g
             </button>
           </div>
 
+          {onChangePatchType && (
+            <div className="mb-5">
+              <div className="text-xs font-semibold text-gray-500 uppercase mb-1.5">Çeviri türü</div>
+              <div className="inline-flex rounded-lg border border-gray-300 overflow-hidden">
+                {Object.entries(PATCH_TYPES).map(([key, t]) => (
+                  <button
+                    key={key}
+                    onClick={() => onChangePatchType(key)}
+                    disabled={!!busy}
+                    className={`px-4 py-2 text-sm font-semibold ${patchType === key ? 'bg-red-600 text-white' : 'bg-white text-gray-700 hover:bg-gray-50'} disabled:opacity-50`}
+                  >
+                    {t.title}
+                  </button>
+                ))}
+              </div>
+              <p className="text-xs text-gray-500 mt-1.5">
+                {patchType === 'manual'
+                  ? `Abonelik yaması: çeviriler çalışma klasöründeki "${MANUAL_DIR}" alt klasöründe ayrı tutulur. Düzenleyicide istek panoya kopyalanır, Gemini uygulamasının cevabı geri yapıştırılır; API kullanılmaz. Çevrilmemiş satırlar API yamasından tamamlanmaz.`
+                  : 'API yaması: çeviriler çalışma klasöründe tutulur ve Gemini API ile çevrilir.'}
+                {' '}Düzenleyici, arama, ilerleme ve kurulum seçili türü kullanır; oyunda aynı anda tek yama kurulu olur.
+              </p>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-5">
             <div className="rounded-lg bg-gray-50 border border-gray-200 p-3">
-              <div className="text-xs font-semibold text-gray-500 uppercase">Çeviri ilerlemesi</div>
+              <div className="text-xs font-semibold text-gray-500 uppercase">Çeviri ilerlemesi ({PATCH_TYPES[patchType].short})</div>
               <div className="text-xl font-bold text-gray-800 mt-1">{pct}%</div>
               <div className="h-1.5 bg-gray-200 rounded-full mt-2 overflow-hidden"><div className="h-full bg-red-600" style={{ width: `${pct}%` }} /></div>
               <div className="text-xs text-gray-500 mt-1">{progress.translated.toLocaleString('tr-TR')} / {progress.total.toLocaleString('tr-TR')} satır</div>
@@ -123,7 +147,7 @@ export default function PwPatchManager({ hasWorkspace, collectPatch, progress, g
             <div className="rounded-lg bg-gray-50 border border-gray-200 p-3">
               <div className="text-xs font-semibold text-gray-500 uppercase">Oyundaki durum</div>
               <div className={`text-base font-bold mt-1 ${status?.installed ? 'text-green-700' : 'text-gray-500'}`}>
-                {!status ? '—' : status.installed ? 'Kurulu' : 'Kurulu değil'}
+                {!status ? '—' : status.installed ? `Kurulu: ${PATCH_TYPES[status.patchType]?.title || PATCH_TYPES.api.title}` : 'Kurulu değil'}
               </div>
               <div className="text-xs text-gray-500 mt-1 space-y-0.5">
                 {status?.installed && Object.entries(status.text || {}).filter(([, t]) => t.installed).map(([k, t]) => (

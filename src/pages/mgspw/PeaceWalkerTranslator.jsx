@@ -17,7 +17,7 @@ import { useRememberedFolder } from '../../hooks/useRememberedFolder';
 import { useGamePath } from '../../utils/darkmessiah/useGamePath';
 import * as pwApi from '../../utils/mgspw/gameApi';
 import { PW_FORMAT_RULES, checkPwFormatting } from '../../utils/mgspw/pwText';
-import { GROUPS, loadSources, buildFiles, computeAllStats, computeCopyNumbers, createEditorSource, collectPatch } from '../../utils/mgspw/workspace';
+import { GROUPS, PATCH_TYPES, loadSources, buildFiles, computeAllStats, computeCopyNumbers, createEditorSource, collectPatch, translationDir, buildContextText } from '../../utils/mgspw/workspace';
 import { initGlossarySystem, saveGlossary, deleteGlossary } from '../../utils/glossaryManager';
 
 const HANDLE_KEY = 'mgspw-workspace';
@@ -36,6 +36,9 @@ const EMPTY_HINT = 'Çevirilerin kaydedileceği bir klasör seçin (ör. Belgele
 export default function PeaceWalkerTranslator() {
   const navigate = useNavigate();
   const [rootHandle, setRootHandle] = useState(null);
+  // which set of translations is shown, saved and installed (see PATCH_TYPES); trDir is its folder
+  const [patchType, setPatchTypeState] = useState(() => { try { return localStorage.getItem('mgspwPatchType') === 'manual' ? 'manual' : 'api'; } catch { return 'api'; } });
+  const [trDir, setTrDir] = useState(null);
   const [sources, setSources] = useState(null); // { story: rows, items: rows, help: rows }
   const [sourceError, setSourceError] = useState(null);
   const [sourceLoading, setSourceLoading] = useState(false);
@@ -74,12 +77,21 @@ export default function PeaceWalkerTranslator() {
   }, [gameRoot]);
 
   useEffect(() => {
-    if (!rootHandle || !sources) { setStats({}); return; }
+    if (!rootHandle) { setTrDir(null); return; }
     let cancelled = false;
-    computeAllStats(rootHandle, sources, files).then((s) => { if (!cancelled) setStats(s); });
-    computeCopyNumbers(rootHandle, sources).then((m) => { if (!cancelled) setCopyNums(m); });
+    translationDir(rootHandle, patchType)
+      .then((d) => { if (!cancelled) setTrDir(d); })
+      .catch((err) => { if (!cancelled) { setTrDir(null); alert('Abonelik klasörü açılamadı: ' + err.message); } });
     return () => { cancelled = true; };
-  }, [rootHandle, sources, files]);
+  }, [rootHandle, patchType]);
+
+  useEffect(() => {
+    if (!trDir || !sources) { setStats({}); return; }
+    let cancelled = false;
+    computeAllStats(trDir, sources, files).then((s) => { if (!cancelled) setStats(s); });
+    computeCopyNumbers(trDir, sources).then((m) => { if (!cancelled) setCopyNums(m); });
+    return () => { cancelled = true; };
+  }, [trDir, sources, files]);
 
   const openWorkspace = useCallback(async (handle) => {
     setRootHandle(handle);
@@ -105,6 +117,15 @@ export default function PeaceWalkerTranslator() {
     } catch (err) {
       if (err.name !== 'AbortError') alert('Klasör açılamadı: ' + err.message);
     }
+  };
+
+  const setPatchType = (type) => {
+    if (type === patchType || !confirmDiscard()) return;
+    setDirty(false);
+    setTrDir(null);
+    if (type === 'manual' && viewMode === 'auto') setViewMode('patch');
+    setPatchTypeState(type);
+    try { localStorage.setItem('mgspwPatchType', type); } catch { /* storage unavailable */ }
   };
 
   const switchView = (mode) => {
@@ -136,9 +157,9 @@ export default function PeaceWalkerTranslator() {
     setSearchTarget(itemId);
   };
 
-  const editorSource = useMemo(() => (selectedFile && rootHandle && sources
-    ? createEditorSource(rootHandle, selectedFile, allRows[selectedFile.key], { formatRules: PW_FORMAT_RULES, check: checkPwFormatting, copyNumbers: { get: (id) => copyNumsRef.current.get(id) } })
-    : null), [selectedFile, rootHandle, sources, allRows]);
+  const editorSource = useMemo(() => (selectedFile && trDir && sources
+    ? createEditorSource(trDir, selectedFile, allRows[selectedFile.key], { formatRules: PW_FORMAT_RULES, check: checkPwFormatting, copyNumbers: { get: (id) => copyNumsRef.current.get(id) } })
+    : null), [selectedFile, trDir, sources, allRows]);
 
   const progress = useMemo(() => Object.values(stats).reduce(
     (acc, s) => ({ total: acc.total + s.total, translated: acc.translated + s.translated }),
@@ -213,12 +234,21 @@ export default function PeaceWalkerTranslator() {
       >
         <GlobalSearch
           files={files}
-          openFile={async (f) => ({ items: await createEditorSource(rootHandle, f, allRows[f.key], { copyNumbers: { get: (id) => copyNumsRef.current.get(id) } }).load() })}
+          openFile={async (f) => ({ items: await createEditorSource(trDir, f, allRows[f.key], { copyNumbers: { get: (id) => copyNumsRef.current.get(id) } }).load() })}
           onOpen={openSearchResult}
-          disabled={!rootHandle || !sources}
+          disabled={!trDir || !sources}
         />
+        {rootHandle && (
+          <button
+            onClick={() => switchView('patch')}
+            title="Şu an gösterilen, kaydedilen ve kurulan çeviriler. Değiştirmek için Yama ekranındaki seçiciyi kullanın."
+            className={`text-xs font-bold px-2.5 py-1 rounded-full border ${patchType === 'manual' ? 'bg-amber-100 text-amber-800 border-amber-300' : 'bg-white/10 text-white border-white/30'}`}
+          >
+            {PATCH_TYPES[patchType].title}
+          </button>
+        )}
         <HeaderButton icon={Download} label="Yama" accent="red" active={viewMode === 'patch' && !settingsOpen} onClick={() => toggleView('patch')} />
-        <HeaderButton icon={Wand2} label="Otomatik" accent="red" active={viewMode === 'auto' && !settingsOpen} disabled={!rootHandle || !sources} title={rootHandle && sources ? 'Otomatik çeviri' : 'Önce çalışma klasörünü ve oyun konumunu ayarlayın'} onClick={() => toggleView('auto')} />
+        <HeaderButton icon={Wand2} label="Otomatik" accent="red" active={viewMode === 'auto' && !settingsOpen} disabled={!trDir || !sources || patchType === 'manual'} title={patchType === 'manual' ? 'Otomatik çeviri yalnızca API yamasında çalışır' : rootHandle && sources ? 'Otomatik çeviri' : 'Önce çalışma klasörünü ve oyun konumunu ayarlayın'} onClick={() => toggleView('auto')} />
         <HeaderButton icon={BookOpen} label={`Sözlük (${glossary.length})`} accent="red" active={viewMode === 'glossary' && !settingsOpen} disabled={!rootHandle} onClick={() => toggleView('glossary')} />
       </AppHeader>
 
@@ -266,20 +296,20 @@ export default function PeaceWalkerTranslator() {
               onMoveTerm={handleMoveTerm}
               allowImport
             />
-          ) : viewMode === 'auto' && rootHandle && sources ? (
+          ) : viewMode === 'auto' && trDir && sources && patchType === 'api' ? (
             <AutoTranslatePanel
               files={files}
               groups={GROUPS}
               stats={stats}
               initialFileId={selectedFile?.id}
               openFile={async (f) => {
-                const io = createEditorSource(rootHandle, f, allRows[f.key], {});
+                const io = createEditorSource(trDir, f, allRows[f.key], {});
                 return { items: await io.load(), save: io.save };
               }}
               promptFor={() => ai.prompt + PW_FORMAT_RULES}
               glossaryFor={() => glossary}
               ai={ai}
-              onFileSaved={() => computeAllStats(rootHandle, sources, files).then(setStats)}
+              onFileSaved={() => computeAllStats(trDir, sources, files).then(setStats)}
               onRunningChange={setAutoRunning}
               accent="red"
             />
@@ -294,22 +324,25 @@ export default function PeaceWalkerTranslator() {
               fallbackModels={ai.models}
               thinking={ai.thinking}
               onSaveRequest={async (name, text) => (await pwApi.saveRequestFile(name, text)).path}
+              manual={patchType === 'manual' ? { onSaveContext: async () => (await pwApi.saveRequestFile('pw_baglam_ingilizce', buildContextText(sources))).path } : null}
               glossary={glossary}
               onOpenGlossary={() => switchView('glossary')}
               onDirtyChange={setDirty}
               targetId={searchTarget}
               onTargetShown={() => setSearchTarget(null)}
-              onSaved={(s) => { setStats((prev) => ({ ...prev, [selectedFile.id]: s })); computeCopyNumbers(rootHandle, sources).then(setCopyNums); }}
+              onSaved={(s) => { setStats((prev) => ({ ...prev, [selectedFile.id]: s })); computeCopyNumbers(trDir, sources).then(setCopyNums); }}
             />
           ) : (
             <PwPatchManager
-              hasWorkspace={!!rootHandle && !!sources}
+              hasWorkspace={!!trDir && !!sources}
+              patchType={patchType}
+              onChangePatchType={setPatchType}
               progress={progress}
               game={game}
               sourceError={sourceError}
               sourceLoading={sourceLoading}
               onOpenSettings={() => setSettingsOpen(true)}
-              collectPatch={(options) => collectPatch(rootHandle, sources, options)}
+              collectPatch={(options) => collectPatch(trDir, sources, options)}
             />
           )}
         </main>
