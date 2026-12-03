@@ -18,7 +18,7 @@
 // tested in game.
 import { parseGcx, buildGcx } from './gcl.js';
 import { parseFont, addTurkishGlyphs } from './font.js';
-import { decodeStageText, encodeStageText, decodeMgs1SaveName, encodeMgs1SaveName } from '../../src/utils/mgs1/mgs1Text.js';
+import { decodeStageText, encodeStageText, decodeMgs1SaveName, encodeMgs1SaveName, wrapStageText, stagePageLines } from '../../src/utils/mgs1/mgs1Text.js';
 
 const SECTOR = 2048;
 const RAW = 2352;
@@ -255,6 +255,7 @@ function storyParts(story) {
 export function stageRows(dirs) {
   const story = new Map(), log = new Map(), ui = new Map(), place = new Map(), fixed = new Map();
   for (const dir of dirs) {
+    const widthOf = glyphWidths(dir);
     for (const s of extract(dir)) {
       if (s.story) {
         for (const p of storyParts(s.story)) {
@@ -263,7 +264,13 @@ export function stageRows(dirs) {
       }
       for (const pg of s.pages) {
         const t = pageText(paragraphs(pg.strs.slice(1).map(strText)));
-        if (t.trim() && !log.has(t)) log.set(t, { id: `stage:log:${log.size}`, kind: 'log', text: t });
+        if (!t.trim()) continue;
+        // the editor checks a page with the same wrapping as the installer: line limit and pixel width
+        const lines = Math.min(pg.limit, pg.strs.length - 1);
+        const px = Math.max(...pg.strs.map((x) => x.bytes.reduce((n, c) => n + widthOf(c), 0)));
+        const r = log.get(t);
+        if (r) { r.lines = Math.min(r.lines, lines); r.px = Math.min(r.px, px); }
+        else log.set(t, { id: `stage:log:${log.size}`, kind: 'log', text: t, lines, px });
       }
       for (const it of s.ui) {
         const t = uiText(it).trim();
@@ -281,19 +288,12 @@ export function stageRows(dirs) {
 }
 
 // Wraps a paragraph to the pixel width of the longest English line.
-function wrapper(widthOf, limit) {
-  const w = (bytes) => bytes.reduce((n, c) => n + widthOf(c), 0);
-  return (text) => {
-    const words = text.trim().split(/\s+/).filter(Boolean);
-    const lines = [];
-    let cur = '';
-    for (const word of words) {
-      const next = cur ? cur + ' ' + word : word;
-      if (cur && w(encodeStageText(next).bytes) > limit) { lines.push(cur); cur = word; } else cur = next;
-    }
-    if (cur) lines.push(cur);
-    return lines;
-  };
+const wrapper = (widthOf, limit) => (text) => wrapStageText(text, widthOf, limit);
+
+// glyph widths of bytes 32..127, sent to the editor for its line checks
+export function widthTable(dir) {
+  const widthOf = glyphWidths(dir);
+  return Array.from({ length: 96 }, (_, i) => widthOf(32 + i));
 }
 
 const setStr = (it, text, notes) => {
@@ -350,10 +350,7 @@ export function buildStageTexts(dirs, translations, { force = [] } = {}) {
         const t = tr.log.get(pageText(paragraphs(pg.strs.slice(1).map(strText))));
         if (!t) continue;
         const limit = Math.max(...pg.strs.map((x) => x.bytes.reduce((n, c) => n + widthOf(c), 0)));
-        const wrap = wrapper(widthOf, limit);
-        const segs = t.replace(/\r\n?/g, '\n').split('\n').map((x) => x.trim());
-        while (segs.length && !segs[segs.length - 1]) segs.pop();
-        const lines = segs.flatMap((x) => (x ? wrap(x) : ['']));
+        const lines = stagePageLines(t, widthOf, limit);
         if (lines.length > pg.limit || lines.length > pg.strs.length - 1) {
           problems.push(`Mission Log sayfası "${t.slice(0, 50)}…": ${lines.length} satır tutuyor, sayfa en fazla ${Math.min(pg.limit, pg.strs.length - 1)} satır gösterir.`);
           continue;

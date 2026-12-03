@@ -59,6 +59,18 @@ export function decodeMdf(buf, fileName) {
   return out;
 }
 
+// The other way round, stored without compression (zlib level 0), as M2's small patch files are.
+// size: the length the archive entry must keep; anything else is an error.
+export function encodeMdf(data, fileName, size) {
+  const z = zlib.deflateSync(data, { level: 0 });
+  const ks = mtKeyBytes(MDF_KEY + path.basename(fileName).toLowerCase(), KEY_LEN);
+  for (let i = 0; i < z.length; i++) z[i] ^= ks[i % KEY_LEN];
+  const head = Buffer.alloc(8); head.write('mdf\0', 0, 'latin1'); head.writeUInt32LE(data.length, 4);
+  const out = Buffer.concat([head, z]);
+  if (size !== undefined && out.length !== size) throw new Error(`İç hata: ${fileName} aynı boyutta yazılamıyor (${out.length} / ${size}).`);
+  return out;
+}
+
 // ---- minimal PSB reader ----
 const readUInt = (b, o, n) => { let v = 0; for (let i = 0; i < n; i++) v += b[o + i] * 2 ** (8 * i); return v; };
 const readInt = (b, o, n) => { let v = readUInt(b, o, n); if (n && b[o + n - 1] & 0x80) v -= 2 ** (8 * n); return v; };

@@ -15,8 +15,9 @@ import { parseRadio, texts, menuStrings, rebuildRadio, findRadioRefs } from './r
 import { addTurkishGlyphs } from './font.js';
 import { readDiscSubtitles, buildDiscSubtitles, SUB_SOURCES } from './subtitles.js';
 import { readImage, scanRam, ramRows, translateRam, buildImage } from './ramtext.js';
-import { loadM2Patches, buttonCodeMap } from './m2.js';
-import { TEXT_STAGES, stageTable, applyM2, m2DirRanges, stageRows, buildStageTexts } from './stagetext.js';
+import { loadM2Patches, buttonCodeMap, itemTextPatch, ramBlocked } from './m2.js';
+import { encodeMdf } from './archive.js';
+import { TEXT_STAGES, stageTable, applyM2, m2DirRanges, stageRows, buildStageTexts, widthTable } from './stagetext.js';
 
 // M2's patch folder of each English version (see m2.js): the discs are the European ones.
 const M2_FOLDER = { en: '982', us: '981' };
@@ -157,9 +158,30 @@ function writeEntry(p, img, data) {
     if (!chk.equals(data)) throw new Error('RAM görüntüsü yazılamadı.');
   } finally { fs.closeSync(fd); }
 }
+// M2's item description file (item_text_patch.bin, written over the description area after boot) is
+// replaced by our own copy, so the whole area holds Turkish texts (see m2.js itemTextPatch).
+// Backups are named after the whole archive path: 981 and 982 have files of the same name.
+const m2Backup = (p, key) => path.join(p.patchDir, 'yedek', key.replace(/\//g, '_') + '.orig');
+const archiveEntry = (p, key) => { const [offset, length] = loadIndex(p.windata).files[key]; return { key, offset, length, backup: m2Backup(p, key) }; };
+const m2For = (p, folder) => loadM2Patches(p.windata, folder, (key) => (fs.existsSync(m2Backup(p, key)) ? fs.readFileSync(m2Backup(p, key)) : null));
+
+// Our copy of item_text_patch.bin: the description area as we write it, except that texts left untranslated
+// keep M2's bytes (its button codes). -> { entry, orig, data } or null
+function itemTextFile(p, m2, tr) {
+  const itp = itemTextPatch(m2), key = m2.fileKeys.get('item_text_patch.bin');
+  if (!itp || !key) return null;
+  const content = Buffer.from(tr.ram.subarray(itp.start, itp.end));
+  for (const [a, b] of tr.keep) {
+    const s = Math.max(a, itp.start), e = Math.min(b, itp.end);
+    if (e > s) itp.data.copy(content, s - itp.start, s - itp.start, e - itp.start);
+  }
+  const entry = archiveEntry(p, key);
+  return { entry, orig: pristineEntry(p, entry), data: encodeMdf(content, key, entry.length) };
+}
+
 // The untouched entry: our backup once patched, otherwise the game's own.
 function pristineEntry(p, img) {
-  const b = ramBackup(p, img.key);
+  const b = img.backup || ramBackup(p, img.key);
   if (fs.existsSync(b)) {
     const data = fs.readFileSync(b);
     if (data.length !== img.length) throw new Error('RAM görüntüsü yedeği bu oyun sürümüne uymuyor (Steam güncellemesi?).');
@@ -187,8 +209,8 @@ export function readSource(root) {
   const stageDirs = [];
   {
     const img = ramImages(p).find((x) => x.lang === 'en') || ramImages(p)[0];
-    const m2 = loadM2Patches(p.windata, M2_FOLDER[img.lang]);
-    out.ramRows = ramRows(scanRam(readImage(pristineEntry(p, img)).ram, { blocked: m2.ram }));
+    const m2 = m2For(p, M2_FOLDER[img.lang]);
+    out.ramRows = ramRows(scanRam(readImage(pristineEntry(p, img)).ram, { blocked: ramBlocked(m2) }));
   }
   for (const id of Object.keys(DISCS)) {
     const d = openDisc(p, id);
@@ -209,6 +231,7 @@ export function readSource(root) {
     } finally { d.close(); }
   }
   out.stageRows = stageRows(stageDirs);
+  out.stageWidths = widthTable(stageDirs[0]);
   return out;
 }
 
@@ -349,7 +372,7 @@ function sectorFor(d, lba, w) {
 
 const installedHashOf = (disc, lbas) => sha1(...[...lbas].sort((a, b) => a - b).map((l) => disc.rawCurrent(l)));
 
-export function install(root, translationList, { ramSpare = true, forceStages = [] } = {}) {
+export function install(root, translationList, { forceStages = [] } = {}) {
   const p = gamePaths(root);
   const translations = new Map(translationList.filter((t) => t && typeof t.id === 'string' && typeof t.text === 'string' && t.text.trim()).map((t) => [t.id, t]));
   if (!translations.size) throw new Error('Kaydedilmiş Türkçe satır yok.');
@@ -378,9 +401,9 @@ export function install(root, translationList, { ramSpare = true, forceStages = 
     const ramPlans = ramImages(p).map((img) => {
       const orig = pristineEntry(p, img);
       const ram = readImage(orig).ram;
-      const m2 = loadM2Patches(p.windata, M2_FOLDER[img.lang]);
-      const tr = translateRam(ram, translations, { useSpare: ramSpare, blocked: m2.ram, codeMap: buttonCodeMap(ram, m2) });
-      return { img, orig, tr, data: tr.applied ? buildImage(orig, tr.ram) : orig };
+      const m2 = m2For(p, M2_FOLDER[img.lang]);
+      const tr = translateRam(ram, translations, { blocked: ramBlocked(m2), codeMap: buttonCodeMap(ram, m2), own: itemTextPatch(m2) });
+      return { img, orig, tr, data: tr.applied ? buildImage(orig, tr.ram) : orig, m2File: tr.applied ? itemTextFile(p, m2, tr) : null };
     });
     const result = {};
     fs.mkdirSync(path.dirname(p.backupBin('x')), { recursive: true });
@@ -405,11 +428,20 @@ export function install(root, translationList, { ramSpare = true, forceStages = 
     }
     info.ram = {};
     let menuRows = 0;
-    for (const { img, orig, tr, data } of ramPlans) {
+    for (const { img, orig, tr, data, m2File } of ramPlans) {
       const b = ramBackup(p, img.key);
       if (!fs.existsSync(b)) { fs.writeFileSync(b + '.tmp', orig); fs.renameSync(b + '.tmp', b); }
       if (!readEntry(p, img).equals(data)) writeEntry(p, img, data);
       info.ram[img.key] = { rows: tr.applied, installedHash: sha1(data) };
+      // M2's description file: ours, or back to M2's own when no menu text is translated
+      const m2 = m2For(p, M2_FOLDER[img.lang]), key = m2.fileKeys.get('item_text_patch.bin');
+      if (key) {
+        const entry = archiveEntry(p, key);
+        if (m2File) {
+          if (!fs.existsSync(entry.backup)) { fs.writeFileSync(entry.backup + '.tmp', m2File.orig); fs.renameSync(entry.backup + '.tmp', entry.backup); }
+          if (!readEntry(p, entry).equals(m2File.data)) writeEntry(p, entry, m2File.data);
+        } else if (fs.existsSync(entry.backup)) writeEntry(p, entry, pristineEntry(p, entry));
+      }
       menuRows = Math.max(menuRows, tr.applied);
       tr.replaced.forEach((c) => { for (const r of Object.values(result)) if (!r.replaced.includes(c)) r.replaced.push(c); });
       tr.unknown.forEach((c) => { for (const r of Object.values(result)) if (!r.unknown.includes(c)) r.unknown.push(c); });
@@ -443,6 +475,14 @@ export function uninstall(root) {
     if (orig.length !== img.length) throw new Error('RAM görüntüsü yedeği bu oyun sürümüne uymuyor; geri yüklenmedi.');
     writeEntry(p, img, orig);
     restored.push(img.lang + '-ram');
+  }
+  for (const folder of new Set(Object.values(M2_FOLDER))) {
+    const key = `${folder}/patch/item_text_patch.bin.m`;
+    if (!loadIndex(p.windata).files[key] || !fs.existsSync(m2Backup(p, key))) continue;
+    const entry = archiveEntry(p, key), orig = fs.readFileSync(entry.backup);
+    if (orig.length !== entry.length) throw new Error('M2 açıklama dosyasının yedeği bu oyun sürümüne uymuyor; geri yüklenmedi.');
+    writeEntry(p, entry, orig);
+    restored.push(folder + '-m2');
   }
   fs.rmSync(p.patchDir, { recursive: true, force: true });
   return restored;

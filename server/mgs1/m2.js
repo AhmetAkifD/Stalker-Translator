@@ -15,15 +15,17 @@ function readArchiveFile(windata, idx, key) {
   try { const b = Buffer.alloc(l); fs.readSync(fd, b, 0, l, o); return decodeMdf(b, key); } finally { fs.closeSync(fd); }
 }
 
-// -> { ram: [{ start, end, file, data }], disc: { 0: [{ start, end, file, data }], 1: [...] }, files: Map(name -> Buffer) }
-export function loadM2Patches(windata, folder) {
+// -> { ram: [{ start, end, file, data }], disc: { 0: [{ start, end, file, data }], 1: [...] }, files: Map(name -> Buffer),
+//      fileKeys: Map(name -> archive path of the file used) }
+// pristine(archivePath): the untouched file when our patch has replaced it in the archive (or null).
+export function loadM2Patches(windata, folder, pristine = () => null) {
   const idx = loadIndex(windata);
   const ck = idx.hash + folder;
   if (cache.has(ck)) return cache.get(ck);
   const key = `${folder}/config/title_patchdata.psb.m`;
-  if (!idx.files[key]) { const empty = { ram: [], disc: { 0: [], 1: [] }, files: new Map() }; cache.set(ck, empty); return empty; }
+  if (!idx.files[key]) { const empty = { ram: [], disc: { 0: [], 1: [] }, files: new Map(), fileKeys: new Map() }; cache.set(ck, empty); return empty; }
   const table = parsePsb(readArchiveFile(windata, idx, key)).patchs || [];
-  const files = new Map();
+  const files = new Map(), fileKeys = new Map();
   const fileData = (name) => {
     if (files.has(name)) return files.get(name);
     // the table names a file without its platform suffix; the variants have the same length.
@@ -31,11 +33,13 @@ export function loadM2Patches(windata, folder) {
     const prefix = `${folder}/patch/${name.replace(/\.bin$/, '')}`;
     const all = Object.keys(idx.files).filter((x) => x === prefix + '.bin.m' || x.startsWith(prefix + '_')).sort();
     const k = all.find((x) => x === prefix + '.bin.m') || all.find((x) => x === prefix + '_STEAM.bin.m') || all[0];
-    const data = k ? readArchiveFile(windata, idx, k) : null;
+    const orig = k ? pristine(k) : null;
+    const data = k ? (orig ? decodeMdf(orig, k) : readArchiveFile(windata, idx, k)) : null;
     files.set(name, data);
+    if (k) fileKeys.set(name, k);
     return data;
   };
-  const out = { ram: [], disc: { 0: [], 1: [] }, files };
+  const out = { ram: [], disc: { 0: [], 1: [] }, files, fileKeys };
   for (const x of table) {
     const data = x.data ? Buffer.from(x.data) : fileData(x.file);
     if (!data || !data.length) continue;
@@ -80,3 +84,8 @@ export function applyCodeMap(bytes, map) {
   }
   return Buffer.from(out);
 }
+
+// The item description area M2 rewrites after boot (item_text_patch.bin). The Turkish patch writes its own
+// copy of that file (see patch.js), so the area is ours: only M2's other RAM patches stay blocked.
+export const itemTextPatch = (m2) => m2.ram.find((r) => r.file === 'item_text_patch.bin') || null;
+export const ramBlocked = (m2) => m2.ram.filter((r) => r.file !== 'item_text_patch.bin');

@@ -205,6 +205,26 @@ const unknownNote = (translation) => {
   return unknown.size ? [`Oyunda kullanılamayan karakter: ${[...unknown].join(' ')}`] : [];
 };
 
+// Line wrapping of the screen texts, the same in the installer and the editor: greedy by words, to the pixel
+// width of the longest English line. widthOf(byte) = glyph width of font.res (with the Turkish letters).
+export function wrapStageText(text, widthOf, limit) {
+  const w = (bytes) => bytes.reduce((n, c) => n + widthOf(c), 0);
+  const lines = [];
+  let cur = '';
+  for (const word of text.trim().split(/\s+/).filter(Boolean)) {
+    const next = cur ? cur + ' ' + word : word;
+    if (cur && w(encodeStageText(next).bytes) > limit) { lines.push(cur); cur = word; } else cur = next;
+  }
+  if (cur) lines.push(cur);
+  return lines;
+}
+// Mission Log page: a line break starts a new line, an empty line stays empty, trailing empty lines go.
+export function stagePageLines(text, widthOf, limit) {
+  const segs = text.replace(/\r\n?/g, '\n').split('\n').map((x) => x.trim());
+  while (segs.length && !segs[segs.length - 1]) segs.pop();
+  return segs.flatMap((x) => (x ? wrapStageText(x, widthOf, limit) : ['']));
+}
+
 // Previous Operations: one row per paragraph; the patch wraps the lines and fills the 7-line pages itself.
 export function checkMgs1StoryParagraph(original, translation) {
   if (!translation.trim()) return [];
@@ -223,11 +243,17 @@ export const wrapEstimate = (text, width = STAGE_LINE_CHARS) => text.split('\n')
   for (const w of words) { if (len && len + 1 + w.length > width) { lines++; len = w.length; } else len += (len ? 1 : 0) + w.length; }
   return n + lines;
 }, 0);
-export function checkMgs1LogPage(original, translation) {
+// limit: { lines, px } of the page, widths: glyph widths for bytes 32..127 (from the patch service)
+export function checkMgs1LogPage(original, translation, limit, widths) {
   if (!translation.trim()) return [];
   const problems = [...unknownNote(translation)];
-  const en = wrapEstimate(original), tr = wrapEstimate(translation);
-  if (tr > Math.max(en, 12)) problems.push(`Yaklaşık ${tr} satır tutuyor (İngilizcesi ${en}): sayfa en fazla 14 satır (bazı sayfalar 7) gösterir, kurulum sığmayan sayfayı bildirir`);
+  if (limit && widths) {
+    const n = stagePageLines(translation, (c) => (c >= 32 && c < 128 ? widths[c - 32] : 8), limit.px).length;
+    if (n > limit.lines) problems.push(`${n} satır tutuyor: bu sayfa en fazla ${limit.lines} satır gösterir; ${n - limit.lines} satır kısaltın`);
+  } else {
+    const en = wrapEstimate(original), tr = wrapEstimate(translation);
+    if (tr > Math.max(en, 12)) problems.push(`Yaklaşık ${tr} satır tutuyor (İngilizcesi ${en}): sayfa en fazla 14 satır (bazı sayfalar 7) gösterir`);
+  }
   return problems;
 }
 

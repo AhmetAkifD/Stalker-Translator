@@ -33,7 +33,7 @@ export const formatFor = (file) => {
   if (file?.kind === 'ramDesc') return { formatRules: MGS1_MENU_RULES, check: checkMgs1MenuDesc };
   if (file?.kind === 'ramUi') return { formatRules: MGS1_MENU_RULES, check: checkMgs1MenuFixed };
   if (file?.kind === 'stageStory') return { formatRules: MGS1_STAGE_RULES, check: checkMgs1StoryParagraph };
-  if (file?.kind === 'stageLog') return { formatRules: MGS1_STAGE_RULES, check: checkMgs1LogPage };
+  if (file?.kind === 'stageLog') return { formatRules: MGS1_STAGE_RULES, check: (o, t) => checkMgs1LogPage(o, t, file.limitByText?.[o], file.widths) };
   if (file?.kind === 'stagePlace') return { formatRules: MGS1_SAVE_RULES, check: checkMgs1SaveName };
   if (file?.kind === 'stageUi') return { formatRules: MGS1_STAGE_RULES, check: (o, t) => checkMgs1ScreenText(o, t, file.maxByText?.[o]) };
   return { formatRules: MGS1_SUBTITLE_RULES, check: checkMgs1Subtitle };
@@ -50,7 +50,7 @@ export async function loadSources(gamePath) {
   const ram = (res.ramRows || []).map((r) => ({ ...r, src: 'ram', file: RAM_FILE[r.kind] }));
   const stage = (res.stageRows || []).map((r) => ({ ...r, src: 'stage', file: STAGE_FILE[r.kind] }));
   const subs = res.subtitleRows.filter((r) => r.translatable);
-  return { calls: res.calls, units: res.subtitleUnits, rows: [...codec, ...menu, ...ram, ...stage, ...subs] };
+  return { calls: res.calls, units: res.subtitleUnits, stageWidths: res.stageWidths || null, rows: [...codec, ...menu, ...ram, ...stage, ...subs] };
 }
 
 const groupOf = (src, disc) => `${src}:${disc}`;
@@ -106,7 +106,8 @@ export function buildFiles(sources) {
     const mine = stageRows.filter((r) => r.file === kind);
     if (!mine.length) continue;
     const maxByText = Object.fromEntries(mine.filter((r) => r.max).map((r) => [r.text, r.max]));
-    files.push({ id: `stage:${kind}`, kind, group: 'stage', label, maxByText, subtitle: `Ana menü ekranları · ${mine.length} satır · ${hint}` });
+    const limitByText = Object.fromEntries(mine.filter((r) => r.lines).map((r) => [r.text, { lines: r.lines, px: r.px }]));
+    files.push({ id: `stage:${kind}`, kind, group: 'stage', label, maxByText, limitByText, widths: sources.stageWidths, subtitle: `Ana menü ekranları · ${mine.length} satır · ${hint}` });
   }
   for (const [kind, label, hint] of RAM_FILES) {
     const n = sources.rows.filter((r) => r.src === 'ram' && r.file === kind).length;
@@ -231,7 +232,7 @@ const rowKey = (r) => {
   if (r.src === 'stage') {
     const n = +r.id.split(':').pop() + 1;
     if (r.kind === 'story') return `Paragraf ${n}`;
-    if (r.kind === 'log') return `Sayfa ${n}`;
+    if (r.kind === 'log') return `Sayfa ${n}${r.lines ? ` (en fazla ${r.lines} satır)` : ''}`;
     if (r.kind === 'place') return `Yer ${n}`;
     if (r.kind === 'fixed') return `Kod içi yazı (en fazla ${r.max} karakter)`;
     return `Ekran yazısı ${n}`;

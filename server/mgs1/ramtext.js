@@ -93,7 +93,8 @@ export function scanRam(ram, { blocked = [] } = {}) {
 }
 
 // Developer console messages (printf formats ending in "\n"): only printed to the debug console, never
-// shown on screen, so their bytes can hold texts that no longer fit where they were. [[start, end], ...]
+// shown on screen. NOT used for texts any more: with descriptions moved into them the game no longer
+// started (tested in game, 2026-12-03; M2 probably watches them). [[start, end], ...]
 function debugMessages(ram) {
   const out = [];
   for (let i = 0x8000; i < Math.min(ram.length, 0xb0000);) {
@@ -148,7 +149,9 @@ const cut = (list, ranges) => list.flatMap(([s, e, sp]) => {
   return parts.map(([a, b]) => (sp ? [align4(a), b, sp] : [align4(a), b])).filter(([a, b]) => b > a);
 });
 
-export function translateRam(ramIn, translations, { useSpare = true, blocked = [], codeMap = [] } = {}) {
+// own: the description area whose M2 copy (item_text_patch.bin) the patch writes itself: every text there
+// is written with M2's button codes, so that area of the image is exactly the file M2 will get.
+export function translateRam(ramIn, translations, { blocked = [], codeMap = [], own = null } = {}) {
   const ram = Buffer.from(ramIn);
   const scan = scanRam(ramIn, { blocked });
   const english = new Map(ramRows(scan).map((r) => [r.id, r.text]));
@@ -175,7 +178,8 @@ export function translateRam(ramIn, translations, { useSpare = true, blocked = [
       const t = tr(`menu:desc:${d}:title`), b = tr(`menu:desc:${d}:body`);
       d++;
       changed = t !== null || b !== null;
-      bytes = record(t !== null ? enc(oneLine(t)) : m.title, b !== null ? enc(b, { subtitle: true }) : (changed ? applyCodeMap(m.body, codeMap) : m.body));
+      const m2Codes = changed || (own && m.at >= own.start && m.at < own.end);
+      bytes = record(t !== null ? enc(oneLine(t)) : (m2Codes ? applyCodeMap(m.title, codeMap) : m.title), b !== null ? enc(b, { subtitle: true }) : (m2Codes ? applyCodeMap(m.body, codeMap) : m.body));
     } else {
       const t = tr(`menu:name:${n++}`);
       changed = t !== null;
@@ -190,39 +194,30 @@ export function translateRam(ramIn, translations, { useSpare = true, blocked = [
     if (last && last.end === it.at) { last.end = it.at + it.span; last.items.push(it); }
     else areas.push({ start: it.at, end: it.at + it.span, items: [it] });
   }
-  // texts that still fit stay where they are; the rest goes into the space left in any area
-  const free = [];
-  const moved = [];
-  for (const a of areas) {
-    let cursor = a.start;
-    for (const it of a.items) {
-      // a translated text where M2 writes after boot would be overwritten: it always moves out
-      const inM2 = it.changed && overlaps(blocked, it.at, it.at + it.span);
-      if (!inM2 && it.bytes.length <= it.span) { it.newAt = it.at; if (it.at > cursor) free.push([cursor, it.at]); cursor = it.at + align4(it.bytes.length); }
-      else moved.push(it);
-    }
-    if (cursor < a.end) free.push([cursor, a.end]);
+  // Every text is packed again into the areas (largest first, each into the tightest gap), so the space of
+  // the whole area is used; pointers are updated. Untranslated texts where M2 still writes stay where they are.
+  // (The developer console messages are not used: see debugMessages.)
+  const pinned = items.filter((it) => !it.changed && overlaps(blocked, it.at, it.at + it.span));
+  for (const it of pinned) it.newAt = it.at;
+  let bins = cut(areas.map((a) => [a.start, a.end]), blocked);
+  bins = cut(bins, pinned.map((it) => ({ start: it.at, end: it.at + it.span })));
+  const order = items.filter((it) => !pinned.includes(it)).sort((a, b) => b.bytes.length - a.bytes.length || a.at - b.at);
+  for (const it of order) {
+    const need = align4(it.bytes.length);
+    const bin = bins.filter(([s, e]) => e - s >= need).sort((x, y) => (x[1] - x[0]) - (y[1] - y[0]))[0];
+    if (!bin) { tooLong.push({ text: it.kind === 'desc' ? decodeMgs1Text(it.title) : it.text.toString('latin1'), need }); continue; }
+    it.newAt = bin[0];
+    bin[0] += need;
   }
-  free.splice(0, free.length, ...cut(free, blocked));
-  // first the space left inside the menu text areas, then debug console messages (a text with "%" never
-  // goes there: printf would read it as a format)
-  const spare = useSpare ? cut(scan.spare.map(([s, e]) => [s, e, true]), blocked) : [];
-  moved.sort((a, b) => b.bytes.length - a.bytes.length);
-  for (const it of moved) {
-    const need = it.bytes.length;
-    const fits = ([s, e]) => e - s >= need;
-    const slot = free.filter((x) => x[1] - x[0] >= align4(need)).sort((x, y) => (x[1] - x[0]) - (y[1] - y[0]))[0]
-      || (it.bytes.includes(0x25) ? null : spare.filter(fits).sort((x, y) => (x[1] - x[0]) - (y[1] - y[0]))[0]);
-    if (!slot) { tooLong.push({ text: it.kind === 'desc' ? decodeMgs1Text(it.title) : it.text.toString('latin1'), need }); continue; }
-    it.newAt = slot[0];
-    if (slot[2]) { ram.fill(0, slot[0], slot[1]); slot[0] = slot[1]; } // a debug message is used whole
-    else slot[0] += align4(need);
-  }
+  const moved = items.filter((it) => it.newAt !== undefined && it.newAt !== it.at);
   if (tooLong.length) {
-    const room = free.reduce((s, [a, b]) => s + (b - a), 0);
-    throw new Error(`Menü açıklamaları ve adları oyundaki yere sığmıyor (${room} bayt boş yer kaldı; sığmayanlar: ${tooLong.map((x) => x.text).join(', ')}). Bazı açıklamaları kısaltın.`);
+    const room = bins.reduce((s, [a, b]) => s + (b - a), 0);
+    const over = tooLong.reduce((s, x) => s + align4(x.need), 0) - room;
+    throw new Error(`Menü açıklamaları ve adları oyundaki yere sığmıyor: yaklaşık ${Math.max(over, 4)} bayt fazla (sığmayanlar: ${tooLong.map((x) => x.text).join(', ')}). Bazı açıklamaları biraz kısaltın.`);
   }
   for (const a of areas) ram.fill(0, a.start, a.end);
+  for (const it of pinned) ram.set(ramIn.subarray(it.at, it.at + it.span), it.at);
+  const keep = [];
   for (const it of items) {
     it.bytes.copy(ram, it.newAt);
     if (it.newAt !== it.at) for (const s of it.slots) ram.writeUInt32LE((RAM_BASE | it.newAt) >>> 0, s);
@@ -235,13 +230,13 @@ export function translateRam(ramIn, translations, { useSpare = true, blocked = [
     let bytes;
     if (x.kind === 'ui') {
       const t = tr(`menu:ui:${x.text.toString('latin1')}`);
-      if (t === null) continue;
+      if (t === null) { keep.push([x.at, x.at + x.max + 1]); continue; }
       const en = x.text.toString('latin1');
       bytes = Buffer.concat([enc(usesPixelFont(en) ? plainTurkish(oneLine(t)) : oneLine(t)), Buffer.from([0])]);
     } else {
       const t = tr(`menu:fixdesc:${f}:title`), b = tr(`menu:fixdesc:${f}:body`);
       f++;
-      if (t === null && b === null) continue;
+      if (t === null && b === null) { keep.push([x.at, x.at + x.max + 1]); continue; }
       bytes = record(t !== null ? enc(oneLine(t)) : x.title, b !== null ? enc(b, { subtitle: true }) : x.body);
     }
     if (bytes.length - 1 > x.max) { fixedTooLong.push(`"${x.kind === 'ui' ? x.text.toString('latin1') : decodeMgs1Text(x.title)}" (en fazla ${x.max} bayt)`); continue; }
@@ -249,7 +244,7 @@ export function translateRam(ramIn, translations, { useSpare = true, blocked = [
     bytes.copy(ram, x.at);
   }
   if (fixedTooLong.length) throw new Error(`Şu menü yazılarının çevirisi yerine sığmıyor: ${fixedTooLong.join(', ')}.`);
-  return { ram, applied, replaced, unknown, moved: moved.length };
+  return { ram, applied, replaced, unknown, moved: moved.length, keep };
 }
 
 // Builds a new .lz4a entry of exactly the original size.
