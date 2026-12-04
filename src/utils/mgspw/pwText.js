@@ -13,6 +13,8 @@
 // as I; @ and ` are placed oddly)
 // The lowercase Turkish letters (ç ğ ı ö ş ü) are plain UTF-8: only the normal fonts have lowercase.
 
+import { noticeLineWidth, NOTICE_MAX_WIDTH } from './noticeImage.js';
+
 // <C=FF4040> colour, <I=MOVE> button icon, $1 value, %d %s %02d numbers/strings, [total_play_time] placeholders
 // radio lines also have the two characters backslash + n as a line break
 const CODE_RE = /<[^<>\n]{1,40}>|\$\d|%[0-9]*[sdfx]|\[[a-z_]+\]|\\n/g;
@@ -87,6 +89,11 @@ export function checkPwFormatting(original, translation, item) {
   if (item?.maxBytes) {
     const bytes = new TextEncoder().encode(translation.replace(/\r\n|\n/g, '\\n')).length;
     if (bytes > item.maxBytes) problems.push(`Oyundaki alanına sığmayabilir: ${bytes}/${item.maxBytes} bayt (sığmazsa kurulumda Portekizce kalır)`);
+  }
+  if (item?.notice) {
+    // launcher notice image: lines are drawn as they are (no wrapping)
+    const width = noticeLineWidth(translation);
+    if (width > NOTICE_MAX_WIDTH) problems.push(`Satır görüntüye sığmıyor (${Math.round(width)}/${NOTICE_MAX_WIDTH} piksel); satırı Enter ile bölün`);
   }
   if (item?.tape) {
     // briefing / tape subtitles: the game does not wrap lines; the original lines are at most ~59 characters

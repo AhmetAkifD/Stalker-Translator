@@ -36,7 +36,9 @@ function readKeys() {
   return single ? [single] : [];
 }
 
-// Thinking levels a game page can offer (`thinkingKey`); '' = no setting sent, the model decides.
+// Thinking level of the AI requests: one setting for the whole site ('' = none sent, the model decides).
+// geminiApi applies it to every request that does not name a level itself, so every game page (and
+// every future one) follows it without extra code.
 export const THINKING_LEVELS = [
   { value: '', label: 'Modelin varsayılanı' },
   { value: 'minimal', label: 'En az (minimal)' },
@@ -44,12 +46,17 @@ export const THINKING_LEVELS = [
   { value: 'medium', label: 'Orta (medium)' },
   { value: 'high', label: 'Yüksek (high)' },
 ];
+export const THINKING_KEY = 'geminiThinkingLevel';
+export const DEFAULT_THINKING = 'low';
+export function readThinking() {
+  const v = read(THINKING_KEY, null);
+  if (v !== null) return v;
+  return read('mgspwThinkingLevel', DEFAULT_THINKING); // (the setting used to belong to the PEACE WALKER page)
+}
 
-// `thinkingKey` (optional): storage key of this game's thinking level. Pages without it send no
-// thinking setting at all (ai.thinking stays undefined).
-export function useAiSettings({ promptKey, defaultPrompt, thinkingKey, defaultThinking = '' }) {
-  const [thinkingState, setThinkingState] = useState(() => (thinkingKey ? read(thinkingKey, defaultThinking) : undefined));
-  const setThinking = useCallback((v) => { setThinkingState(v); if (thinkingKey) write(thinkingKey, v); }, [thinkingKey]);
+export function useAiSettings({ promptKey, defaultPrompt }) {
+  const [thinkingState, setThinkingState] = useState(readThinking);
+  const setThinking = useCallback((v) => { setThinkingState(v); write(THINKING_KEY, v); }, []);
   const [apiKeys, setApiKeysState] = useState(readKeys);
   const [prompt, setPromptState] = useState(() => read(promptKey, defaultPrompt));
   const [models, setModelsState] = useState(readModels);
@@ -69,8 +76,8 @@ export function useAiSettings({ promptKey, defaultPrompt, thinkingKey, defaultTh
 
   return {
     apiKey, apiKeys, setApiKeys, prompt, setPrompt, resetPrompt, defaultPrompt, model, setModel, models, setModels,
-    // undefined (page without the setting) or '' (model default) -> nothing is sent
-    thinking: thinkingState || undefined,
-    thinkingSetting: thinkingKey ? { value: thinkingState || '', set: setThinking } : null,
+    // '' (model default) -> nothing is sent; geminiApi also reads the setting itself when a caller passes none
+    thinking: thinkingState || '',
+    thinkingSetting: { value: thinkingState || '', set: setThinking },
   };
 }

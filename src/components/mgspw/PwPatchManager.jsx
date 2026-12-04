@@ -1,6 +1,9 @@
 import { useState, useEffect, useCallback } from 'react';
 import { getStatus, installPatch, uninstallPatch } from '../../utils/mgspw/gameApi';
-import { GROUPS, COPY_LIST_FILE, PATCH_TYPES, MANUAL_DIR } from '../../utils/mgspw/workspace';
+import { GROUPS, COPY_LIST_FILE } from '../../utils/mgspw/workspace';
+import { PATCH_TYPES } from '../../utils/patchTypes';
+import PatchTypeSelector from '../shared/PatchTypeSelector';
+import { renderNoticeGray } from '../../utils/mgspw/noticeImage';
 import { Download, Trash2, Loader2, CheckCircle2, XCircle, RefreshCw, AlertTriangle, Gamepad2, Info, Settings } from 'lucide-react';
 
 // `game` comes from useGamePath(); `collectPatch()` returns { story: [{ id, text }], items: [...], help: [...] }.
@@ -41,6 +44,11 @@ export default function PwPatchManager({ hasWorkspace, collectPatch, progress, g
 
   const handleInstall = () => run('install', async () => {
     const patch = await collectPatch({ numbered, english });
+    // launcher notices are images: draw the Turkish ones; English stand-ins leave the original image
+    if (patch.launcher) {
+      patch.launcher = patch.launcher.filter((r) => !(r.english && r.id.startsWith('launcher:image:')));
+      for (const r of patch.launcher) if (r.id.startsWith('launcher:image:')) r.image = renderNoticeGray(r.text, r.id === 'launcher:image:matching' ? 'titled' : 'plain');
+    }
     const englishRows = Object.values(patch).reduce((s, rows) => s + rows.filter((r) => r.english).length, 0);
     const total = Object.values(patch).reduce((s, rows) => s + rows.length, 0) - englishRows;
     if (total === 0) throw new Error('Çalışma klasöründe henüz kaydedilmiş Türkçe satır yok.');
@@ -113,29 +121,7 @@ export default function PwPatchManager({ hasWorkspace, collectPatch, progress, g
             </button>
           </div>
 
-          {onChangePatchType && (
-            <div className="mb-5">
-              <div className="text-xs font-semibold text-gray-500 uppercase mb-1.5">Çeviri türü</div>
-              <div className="inline-flex rounded-lg border border-gray-300 overflow-hidden">
-                {Object.entries(PATCH_TYPES).map(([key, t]) => (
-                  <button
-                    key={key}
-                    onClick={() => onChangePatchType(key)}
-                    disabled={!!busy}
-                    className={`px-4 py-2 text-sm font-semibold ${patchType === key ? 'bg-red-600 text-white' : 'bg-white text-gray-700 hover:bg-gray-50'} disabled:opacity-50`}
-                  >
-                    {t.title}
-                  </button>
-                ))}
-              </div>
-              <p className="text-xs text-gray-500 mt-1.5">
-                {patchType === 'manual'
-                  ? `Abonelik yaması: çeviriler çalışma klasöründeki "${MANUAL_DIR}" alt klasöründe ayrı tutulur. Düzenleyicide istek panoya kopyalanır, Gemini uygulamasının cevabı geri yapıştırılır; API kullanılmaz. Çevrilmemiş satırlar API yamasından tamamlanmaz.`
-                  : 'API yaması: çeviriler çalışma klasöründe tutulur ve Gemini API ile çevrilir.'}
-                {' '}Düzenleyici, arama, ilerleme ve kurulum seçili türü kullanır; oyunda aynı anda tek yama kurulu olur.
-              </p>
-            </div>
-          )}
+          {onChangePatchType && <PatchTypeSelector type={patchType} onChange={onChangePatchType} disabled={!!busy} />}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-5">
             <div className="rounded-lg bg-gray-50 border border-gray-200 p-3">
@@ -218,6 +204,7 @@ export default function PwPatchManager({ hasWorkspace, collectPatch, progress, g
           <p>Oyunun PC sürümüne eklenen <b>Brezilya Portekizcesi</b> metinleri <span className="font-mono">mgspw\EXLANG\Text</span> klasöründedir. Yama Türkçeyi bu dosyalara yazar; çevrilmemiş satırlar Portekizce kalır. <b>Başlatıcıda oyun dilini "Português (Brasil)" seçin.</b></p>
           <p>İngilizce metinler oyunun <span className="font-mono">MLG</span> arşivlerinden (STAGEDAT, SLOT.DAT) okunur; bu arşivlere dokunulmaz.</p>
           <p><b>Telsiz konuşmaları</b> (görev sırasında alttaki codec yazıları) Portekizce görev arşivindedir (<span className="font-mono">EXLANG\disc0_rel\002aba34.DAT</span>). Bloklar yerinde kalır; Türkçesi kendi bloğuna sığmayan satırın metni, aynı bölümde daha kısa çevrilmiş satırların bıraktığı boş yere yazılır. Yer bulamayan birkaç satır kurulumda Portekizce kalır ve kurulum mesajında sayılır. Değişen arşiv parçaları kendi yerlerine yazılır; orijinalleri yedeklenir. Portekizce dosyalarda hiç olmayan birkaç metni oyun çok dilli dosyalardan (<span className="font-mono">MLG\Text</span>) İspanyolca gösterir; bunlar "Portekizce dosyalarda olmayan metinler" grubundadır. <b>Kasetler ve brifingler</b> <span className="font-mono">EXLANG\disc0_rel\0076531d.DAT</span> dosyasındadır. Çeviri Portekizceden uzun olabilir: kurulum kaseti büyütür, sonraki kasetleri kaydırır ve oyunun kasetleri bulduğu dizini (<span className="font-mono">EXLANG\disc0_rel\009645fa.PDT</span> içindeki dört girdi, kendi yerlerine) günceller. Oyun altyazı satırlarını kendisi bölmez: ~60 karakterden uzun satırlar ekrandan taşabilir, düzenleyici bunları uyarır.</p>
+          <p><b>Başlatıcı</b> (oyunu açan menü: Oyun Seçimi, Seçenekler, Dil, gizlilik metinleri) ayrı bir Unity uygulamasıdır (<span className="font-mono">launcher</span> klasörü). Türkçe, metin tablolarının Portekizce sütununa yazılır; başlatıcıda dil Portekizce seçiliyken görünür. Kurulum başlatıcının Latin fontlarına ğ Ğ ş Ş ı İ harflerini ekler ve değişen paketlerin denetim değerlerini (CRC) paket kataloğunda günceller. Başlatıcı açıkken kurulum yapılmaz.</p>
           <p>Yama ayrıca fontlara Türkçe harf ekler: <span className="font-mono">FONT</span> klasöründeki iki fonta <b>ğ Ğ ş Ş ı İ</b>, <span className="font-mono">Text</span> klasöründeki köşeli başlık fontlarına (MOTHER BASE, görev hazırlama, ana menü…) <b>Ğ Ş İ Ç Ö Ü</b>. Köşeli fontlar yalnız düz ASCII okuduğu için bu altı büyük harf oyun dosyasına, oyunun hiç göstermediği <span className="font-mono">_ ^ {'{'} {'}'} | \</span> karakterleri olarak yazılır ve iki font türü de bunları Türkçe harf olarak çizer. Bu yüzden çeviride bu karakterler kullanılmamalı; köşeli fontta küçük harf görünmez, büyük harfli satırları büyük harfle yazın.</p>
           <p>İlk kurulumda orijinal dosyalar <span className="font-mono">turkce_yama\yedek</span> klasörüne kopyalanır; "Yamayı Kaldır" bunları geri koyar. Steam'in "Oyun dosyalarını doğrula" özelliği de orijinal dosyaları geri getirir.</p>
         </section>

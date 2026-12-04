@@ -1,9 +1,10 @@
 import { useState, useEffect, useCallback } from 'react';
+import PatchTypeSelector from '../shared/PatchTypeSelector';
 import { getStatus, installPatch, uninstallPatch, setLanguage } from '../../utils/darkmessiah/gameApi';
 import { Download, Trash2, Loader2, CheckCircle2, XCircle, RefreshCw, Languages, AlertTriangle, Gamepad2, Info, Settings } from 'lucide-react';
 
 // `game` comes from useGamePath() (the location itself is edited on the settings page).
-export default function PatchManager({ hasWorkspace, collectPatch, progress, game, onOpenSettings }) {
+export default function PatchManager({ hasWorkspace, collectPatch, progress, game, onOpenSettings, patchType = 'api', onChangePatchType }) {
   const validation = game.validation;
   const [status, setStatus] = useState(null);
   const [busy, setBusy] = useState('');
@@ -94,6 +95,8 @@ export default function PatchManager({ hasWorkspace, collectPatch, progress, gam
               <RefreshCw size={16} />
             </button>
           </div>
+
+          {onChangePatchType && <PatchTypeSelector type={patchType} onChange={onChangePatchType} disabled={!!busy} />}
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-5">
             <div className="rounded-lg bg-gray-50 border border-gray-200 p-3">

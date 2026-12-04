@@ -1,4 +1,5 @@
 import { GoogleGenerativeAI } from "@google/generative-ai";
+import { readThinking } from "../hooks/useAiSettings";
 
 // Glossary terms that are sent with a request: terms with a translation that appear in the texts
 // (case-insensitive). With `targetTexts` = null every term with a translation is returned.
@@ -95,22 +96,42 @@ export async function countKeyedTokens(entries, apiKey, prompt, modelName = "gem
   }
 }
 
-// Thinking level of a request: undefined = the model's own default (no thinking setting sent),
-// otherwise 'minimal' | 'low' | 'medium' | 'high' (generationConfig.thinkingConfig.thinkingLevel).
+// Thinking level of a request: 'minimal' | 'low' | 'medium' | 'high' (generationConfig.thinkingConfig.
+// thinkingLevel); '' = none sent (the model's own default); undefined = the site's setting (readThinking).
 // Models without thinking levels (Gemini 2.5 and older) reject the setting; the request is then
-// sent again without it.
+// sent again without it (result.thinkingDropped = true).
 async function generate(apiKey, modelName, generationConfig, fullPrompt, signal, thinking) {
+  const level = thinking === undefined ? readThinking() : thinking;
   const send = (config) => new GoogleGenerativeAI(apiKey)
     .getGenerativeModel({ model: modelName, ...(config ? { generationConfig: config } : {}) })
     .generateContent(fullPrompt, signal ? { signal } : undefined);
-  if (!thinking) return send(generationConfig);
+  if (!level) return send(generationConfig);
   try {
-    return await send({ ...generationConfig, thinkingConfig: { thinkingLevel: thinking.toUpperCase() } });
+    return await send({ ...(generationConfig || {}), thinkingConfig: { thinkingLevel: level.toUpperCase() } });
   } catch (error) {
     if (signal?.aborted || !/thinking/i.test(error?.message || '')) throw error;
     console.warn(`${modelName}: thinking level not accepted, sending without it`, error);
-    return send(generationConfig);
+    const result = await send(generationConfig);
+    result.thinkingDropped = true;
+    return result;
   }
+}
+
+// Checks how a model treats the thinking levels: one tiny request per level, reports the thinking
+// tokens the API counted and the time. -> [{ level, thoughts, total, ms, dropped, error }]
+export async function probeThinking(apiKey, modelName, levels = ['', 'low', 'high']) {
+  const out = [];
+  for (const level of levels) {
+    const t = performance.now();
+    try {
+      const r = await generate(apiKey, modelName, null, 'Translate to Turkish and answer with the translation only: "The mission starts at dawn. Keep your eyes open."', undefined, level);
+      const u = r.response.usageMetadata || {};
+      out.push({ level, thoughts: u.thoughtsTokenCount || 0, total: u.totalTokenCount || 0, ms: Math.round(performance.now() - t), dropped: !!r.thinkingDropped });
+    } catch (error) {
+      out.push({ level, error: error.message, ms: Math.round(performance.now() - t) });
+    }
+  }
+  return out;
 }
 
 // Translates rows by ID instead of by position. `entries` is [{ id, text }]; the model gets

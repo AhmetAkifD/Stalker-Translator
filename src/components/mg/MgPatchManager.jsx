@@ -1,10 +1,11 @@
 import { useState, useEffect, useCallback } from 'react';
+import PatchTypeSelector from '../shared/PatchTypeSelector';
 import { getStatus, installPatch, uninstallPatch } from '../../utils/mg/gameApi';
 import { MG_GAMES } from '../../utils/mg/mgRaw';
 import { Download, Trash2, Loader2, CheckCircle2, XCircle, RefreshCw, AlertTriangle, Gamepad2, Info, Settings } from 'lucide-react';
 
 // `game` comes from useGamePath(); `collectPatch()` returns { mg1: [{ id, text }], mg2: [...] }.
-export default function MgPatchManager({ hasWorkspace, collectPatch, progress, game, onOpenSettings, sourceError }) {
+export default function MgPatchManager({ hasWorkspace, collectPatch, progress, game, onOpenSettings, sourceError, patchType = 'api', onChangePatchType }) {
   const validation = game.validation;
   const [status, setStatus] = useState(null);
   const [busy, setBusy] = useState('');
@@ -97,6 +98,8 @@ export default function MgPatchManager({ hasWorkspace, collectPatch, progress, g
               <RefreshCw size={16} />
             </button>
           </div>
+
+          {onChangePatchType && <PatchTypeSelector type={patchType} onChange={onChangePatchType} disabled={!!busy} />}
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-5">
             <div className="rounded-lg bg-gray-50 border border-gray-200 p-3">

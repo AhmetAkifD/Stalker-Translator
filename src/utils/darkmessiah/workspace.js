@@ -1,6 +1,7 @@
 // Working folder = the unpacked VPK ("vpk unpacked"). English sources and Turkish outputs both live in
 // <...>/mm/resource: english/*.txt -> turkish/*.txt and mm_itemnames_english.txt -> mm_itemnames_turkish.txt
 import { decodeText, encodeUtf16le, parseLocalization, serializeLocalization, tokenize } from './valveLocalization';
+import { MANUAL_DIR, contextFileText } from '../patchTypes';
 
 const CANDIDATES = [
   ['root', 'mm', 'resource'],
@@ -141,12 +142,28 @@ export async function computeStats(resourceDir, file) {
 }
 
 // Files to send to the installer: the Turkish files from the working folder, as raw bytes.
+// The subscription patch keeps its Turkish files under resource/abonelik/ (utils/patchTypes.js): the
+// same manifest with the Turkish paths moved there.
+export const filesForPatchType = (manifest, type) => (type === 'manual'
+  ? manifest.map((f) => ({ ...f, turkishSegs: [MANUAL_DIR, ...f.turkishSegs] }))
+  : manifest);
+
+// Reference file for the Gemini app: every English text of the game, by file.
+export async function buildContextText(resourceDir, files) {
+  const sections = [];
+  for (const f of files) {
+    const entries = (await readEntries(resourceDir, f.englishSegs)) || [];
+    sections.push({ title: f.name, rows: entries.map((e) => ({ text: e.value, group: f.name })) });
+  }
+  return contextFileText('DARK MESSIAH OF MIGHT AND MAGIC', sections);
+}
+
 export async function collectPatchFiles(resourceDir, files) {
   const out = { files: [], itemnames: null };
   for (const f of files) {
     const bytes = await readBytes(resourceDir, f.turkishSegs);
     if (!bytes) continue;
-    if (f.turkishSegs.length === 1) out.itemnames = bytes;
+    if (f.englishSegs.length === 1) out.itemnames = bytes; // mm_itemnames (its Turkish path may be under abonelik/)
     else out.files.push({ name: f.name, bytes });
   }
   return out;

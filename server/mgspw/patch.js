@@ -13,6 +13,8 @@
 //   EXLANG/disc0_rel/0076531d.DAT                    - briefing and cassette tape subtitles (tapes.js;
 //                                                      longer tapes grow and move the later records)
 //   EXLANG/disc0_rel/009645fa.PDT (4 entries)        - the tape positions (tapeIndex.js, written in place)
+//   launcher/.../aa/StandaloneWindows64/*.bundle      - the launcher's text tables and Latin fonts, and its
+//   launcher/.../aa/catalog.bin                         Addressables catalog (launcher/launcher.js)
 // The six Turkish capitals are written as the ASCII characters _ \ } { ^ | (see pwText.js), which
 // both kinds of fonts draw as the Turkish letters after the font patch.
 // Originals are copied to <game>/turkce_yama/yedek/ on the first install and put back by "uninstall".
@@ -27,6 +29,7 @@ import { encodeForGame, isTranslatablePw } from '../../src/utils/mgspw/pwText.js
 import { readRadioSource, installRadio, radioStatus, uninstallRadio } from './radio.js';
 import { TAPES_REL, readTapeRows, patchTapes } from './tapes.js';
 import { installTapeIndex, tapeIndexStatus, uninstallTapeIndex } from './tapeIndex.js';
+import { LAUNCHER_TABLES, LAUNCHER_FONTS, LAUNCHER_NOTICES, CATALOG_REL, NOTICE_W, NOTICE_H, launcherRows, noticeRows, noticeRowId, patchLauncherTable, patchLauncherFont, patchLauncherNotice, patchCatalog } from './launcher/launcher.js';
 
 export const PATCH_DIR = 'turkce_yama';
 const INFO_FILE = 'turkce_yama.json';
@@ -41,6 +44,7 @@ const FONT_FILES = ['mgspw/FONT/0007ccd8.xpr', 'mgspw/FONT/000ebbe8.xpr'];
 const MENU_FONT_FILES = ['0024e502', '005302d4', '005318e4', '005318e5', '0082988a', '008299c5'].map((n) => `mgspw/Text/${n}.txp`);
 
 const sha1 = (buf) => crypto.createHash('sha1').update(buf).digest('hex');
+const hasLauncher = (root) => fs.existsSync(path.join(root, ...CATALOG_REL.split('/')));
 const abs = (root, rel) => path.join(root, ...rel.split('/'));
 
 export const gamePaths = (root) => ({
@@ -125,6 +129,9 @@ export function readSource(root) {
   }
   files.radio = readRadioSource(root, info);
   files.tapes = readTapeRows(loadOriginal(p, info, TAPES_REL).bytes);
+  files.launcher = hasLauncher(root)
+    ? [...Object.entries(LAUNCHER_TABLES).flatMap(([table, t]) => launcherRows(table, loadOriginal(p, info, t.rel).bytes)), ...noticeRows()]
+    : [];
   return { files };
 }
 
@@ -146,6 +153,8 @@ export function status(root) {
   text.radio = { ...radio, rows: info?.rows?.radio || 0 };
   const tapeFile = files[TAPES_REL] || { installed: false, replaced: false }, tapeIndex = tapeIndexStatus(root, info);
   text.tapes = { installed: tapeFile.installed, replaced: tapeFile.replaced || tapeIndex.replaced, rows: info?.rows?.tapes || 0 };
+  const launcherFiles = Object.keys(files).filter((rel) => rel.startsWith('launcher/'));
+  text.launcher = { installed: launcherFiles.some((rel) => files[rel].installed), replaced: launcherFiles.some((rel) => files[rel].replaced), rows: info?.rows?.launcher || 0 };
   return {
     installedAt: info?.installedAt || null,
     patchType: info?.patchType || 'api',
@@ -234,6 +243,10 @@ export async function install(root, input, patchType = 'api') {
     if (tapes.rows || tapes.tooLong.length) result.tapes = { rows: tapes.rows, tooLong: tapes.tooLong };
   }
 
+  // the game launcher: text tables (Portuguese column), its fonts and the Addressables catalog
+  const launcherRowsDone = installLauncher(p, info, input?.launcher);
+  if (launcherRowsDone) result.launcher = { rows: launcherRowsDone };
+
   if (Object.keys(result).length === 0) throw new Error('Kaydedilmiş Türkçe satır yok.');
 
   let fonts = 0;
@@ -252,6 +265,49 @@ export async function install(root, input, patchType = 'api') {
   fs.mkdirSync(p.patchDir, { recursive: true });
   fs.writeFileSync(p.info, JSON.stringify(info, null, 2), 'utf8');
   return { files: result, fonts };
+}
+
+// The game launcher: text tables (Portuguese column), its Latin fonts and the Addressables catalog.
+// input: [{ id, text, english? }]. Returns the number of rows written. (Exported for tests.)
+export function installLauncher(p, info, input) {
+  // (only rows written in English for untranslated text do not count: then the launcher is left as it is)
+  const launcherInput = Array.isArray(input) ? input : [];
+  const launcherList = launcherInput.some((t) => !t?.english) ? launcherInput : [];
+  if (hasLauncher(p.root) && (launcherList.length || Object.keys(info.files).some((rel) => rel.startsWith('launcher/')))) {
+    const tr = new Map(launcherList.filter((t) => typeof t?.text === 'string' && t.text.trim()).map((t) => [t.id, t.text]));
+    const changes = [];
+    let rows = 0;
+    const put = (rel, original, data) => {
+      if (data) { writeFile(p, info, rel, original, data); changes.push({ before: original.bytes, after: data }); }
+      else if (original.fromBackup) { fs.writeFileSync(abs(p.root, rel), original.bytes); delete info.files[rel]; }
+    };
+    for (const [table, t] of Object.entries(LAUNCHER_TABLES)) {
+      const original = loadOriginal(p, info, t.rel);
+      const r = patchLauncherTable(table, original.bytes, tr);
+      rows += r.rows;
+      put(t.rel, original, r.data);
+    }
+    // notice images: the page sends the drawn Turkish as base64 gray pixels (item.image)
+    for (const key of Object.keys(LAUNCHER_NOTICES)) {
+      const item = launcherList.find((t) => t?.id === noticeRowId(key) && !t.english && typeof t.image === 'string');
+      const gray = item ? Buffer.from(item.image, 'base64') : null;
+      if (gray && gray.length !== NOTICE_W * NOTICE_H) throw new Error('Uyarı görüntüsü yanlış boyutta geldi.');
+      if (gray) rows++;
+      for (const rel of LAUNCHER_NOTICES[key].bundles) {
+        const original = loadOriginal(p, info, rel);
+        put(rel, original, gray ? patchLauncherNotice(original.bytes, gray) : null);
+      }
+    }
+    for (const rel of LAUNCHER_FONTS) {
+      const original = loadOriginal(p, info, rel);
+      put(rel, original, rows ? patchLauncherFont(original.bytes) : null);
+    }
+    put(CATALOG_REL, loadOriginal(p, info, CATALOG_REL), changes.length ? patchCatalog(loadOriginal(p, info, CATALOG_REL).bytes, changes) : null);
+    info.rows.launcher = rows;
+    return rows;
+  }
+  return 0;
+
 }
 
 export function uninstall(root) {

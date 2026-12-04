@@ -2,6 +2,7 @@
 //   pw_hikaye_turkce.json = { format: 1, file: 'story', entries: { "story:2a618:0:0": { en, pt, tr } } }
 // The English (and Portuguese) texts are read from the game by the local patch service.
 import { getSource } from './gameApi';
+import { contextFileText } from '../patchTypes';
 import { isPixelFontText, isPixelCoded, decodePixelText, GAME_LETTERS } from './pwText';
 
 export const TRANSLATION_FILES = {
@@ -11,6 +12,7 @@ export const TRANSLATION_FILES = {
   radio: 'pw_telsiz_turkce.json',
   mlg: 'pw_eksik_metinler_turkce.json',
   tapes: 'pw_kasetler_turkce.json',
+  launcher: 'pw_baslatici_turkce.json',
 };
 
 export const GROUPS = {
@@ -20,17 +22,10 @@ export const GROUPS = {
   radio: { title: 'Telsiz konuşmaları (görev içi)', hint: 'EXLANG/disc0_rel/002aba34.DAT' },
   mlg: { title: 'Portekizce dosyalarda olmayan metinler (İspanyolca)', hint: 'MLG/Text/*.olang' },
   tapes: { title: 'Kasetler ve brifingler', hint: 'EXLANG/disc0_rel/0076531d.DAT' },
+  launcher: { title: 'Başlatıcı (oyun menüsü)', hint: 'launcher/.../textdata_*.asset.bundle' },
 };
 
-// Two separate sets of translations ("patch types"): the API patch is kept in the working folder itself,
-// the subscription patch (translated by hand in the Gemini app) in its "abonelik" subfolder, with the same
-// file names. The glossary is shared (working folder).
-export const PATCH_TYPES = {
-  api: { title: 'API yaması', short: 'API' },
-  manual: { title: 'Abonelik yaması', short: 'Abonelik' },
-};
-export const MANUAL_DIR = 'abonelik';
-export const translationDir = (root, type) => (type === 'manual' ? root.getDirectoryHandle(MANUAL_DIR, { create: true }) : Promise.resolve(root));
+export { PATCH_TYPES, MANUAL_DIR, translationDir } from '../patchTypes';
 
 const CONTEXT_TITLES = {
   story: 'Story, missions and interface',
@@ -39,32 +34,12 @@ const CONTEXT_TITLES = {
   radio: 'In-mission codec lines',
   mlg: 'Other texts',
   tapes: 'Briefings and cassette tapes',
+  launcher: 'Game launcher menus',
 };
 
-// Reference file for the Gemini app: the whole English text of the game (each text once), grouped by
-// file and conversation. It is attached to the chat; the requests themselves are the API requests.
-export function buildContextText(sources) {
-  const seen = new Set();
-  const out = [
-    'METAL GEAR SOLID PEACE WALKER - complete English text of the game, for reference only.',
-    'Do NOT translate this file. Use it only to understand the story, the characters, the situations and the',
-    'terms, so that the requested lines are translated consistently. Requests come as separate messages.',
-    '',
-  ];
-  for (const [key, title] of Object.entries(CONTEXT_TITLES)) {
-    const rows = sources[key] || [];
-    out.push('', `===== ${title} =====`);
-    let group = null;
-    for (const r of rows) {
-      const t = sourceText(r).trim();
-      if (!t || !r.translatable || seen.has(t)) continue;
-      seen.add(t);
-      if (r.group !== group) { if (group !== null) out.push(''); group = r.group; }
-      out.push(t.replace(/\r?\n/g, ' / '));
-    }
-  }
-  return out.join('\n');
-}
+// Reference file for the Gemini app: the whole English text of the game (see patchTypes.contextFileText).
+export const buildContextText = (sources) => contextFileText('METAL GEAR SOLID PEACE WALKER',
+  Object.entries(CONTEXT_TITLES).map(([key, title]) => ({ title, rows: (sources[key] || []).filter((r) => r.translatable).map((r) => ({ text: sourceText(r), group: r.group })) })));
 
 const PAGE_TARGET = 120; // rows per sidebar page (whole text groups are kept together when possible)
 const PAGE_MAX = 200;
@@ -199,6 +174,9 @@ export async function writeTranslations(dir, key, updates) {
   await w.close();
 }
 
+// groups drawn only with normal fonts (no pixel font / capital letter rules)
+const NORMAL_FONT = new Set(['radio', 'tapes', 'launcher']);
+
 // Editor adapter for one sidebar page (see DarkMessiahEditor's `source` prop).
 export function createEditorSource(dir, file, rows, extras) {
   const mine = rows.filter((r) => file.rowIds.has(r.id));
@@ -207,11 +185,12 @@ export function createEditorSource(dir, file, rows, extras) {
   for (const r of mine) if (!ptOf.has(sourceText(r)) || isPixelCoded(r.pt)) ptOf.set(sourceText(r), r.pt);
   // radio lines have a fixed room; a translation shared by several lines must fit the smallest one
   const roomOf = new Map();
+  const noticeOf = new Set(rows.filter((r) => r.image).map(sourceText)); // launcher notices (drawn as images)
   for (const r of rows) if (r.maxBytes) roomOf.set(sourceText(r), Math.min(roomOf.get(sourceText(r)) ?? Infinity, r.maxBytes));
   return {
     ...extras,
     // the check also gets the Portuguese line: it tells whether the game draws the row with a pixel font
-    check: extras.check && ((original, translation) => extras.check(original, translation, { pt: ptOf.get(original), maxBytes: roomOf.get(original), radio: file.key === 'radio' || file.key === 'tapes', tape: file.key === 'tapes' })),
+    check: extras.check && ((original, translation) => extras.check(original, translation, { pt: ptOf.get(original), maxBytes: roomOf.get(original), radio: NORMAL_FONT.has(file.key), tape: file.key === 'tapes', notice: noticeOf.has(original) })),
     load: async () => {
       const tr = matchTranslations(rows, await readTranslations(dir, file.key));
       shared = new Map(mine.filter((r) => !tr.get(r.id).own && tr.get(r.id).tr.trim()).map((r) => [r.id, tr.get(r.id).tr]));
@@ -223,7 +202,7 @@ export function createEditorSource(dir, file, rows, extras) {
           copy ? `kopya #${copy}` : null,
           r.en ? null : (r.spanish ? 'İngilizcesi yok, İspanyolca gösteriliyor' : 'İngilizcesi yok, Portekizce gösteriliyor'),
           room ? `en fazla ${room} bayt` : null,
-          file.key === 'radio' || file.key === 'tapes' ? null : isPixelCoded(r.pt) ? 'köşeli font' : isPixelFontText(sourceText(r)) ? 'büyük harf' : null,
+          NORMAL_FONT.has(file.key) ? null : isPixelCoded(r.pt) ? 'köşeli font' : isPixelFontText(sourceText(r)) ? 'büyük harf' : null,
         ].filter(Boolean);
         return {
           id: r.id,
