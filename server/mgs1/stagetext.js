@@ -433,6 +433,25 @@ export function buildStageTexts(dirs, translations, { force = [] } = {}) {
   return { stages: out, applied, skipped, replaced: notes.replaced, unknown: notes.unknown, problems: [...new Set(problems)] };
 }
 
+// Every 32-bit integer value of every stage script (GCL type 0x09): used to tell which voiced dialogue
+// streams the stages play themselves (vox codes), see patch.js. The "sound" stage (sound test) lists
+// every codec voice of disc 2 and is left out.
+export function gclInts(dir) {
+  const out = new Set();
+  for (const e of stageTable(dir).filter((x) => x.name !== 'sound')) {
+    let st;
+    try { st = parseStage(dir.subarray(e.sector * SECTOR, e.end * SECTOR)); } catch { continue; }
+    for (const g of st.groups.filter((x) => x.cache)) {
+      for (const f of g.files.filter((x) => x.tag.ext === 0x67)) {
+        let gcx;
+        try { gcx = parseGcx(f.data); } catch { continue; }
+        scriptItems(gcx, (it) => { if (it.raw && it.raw[0] === 0x09 && it.raw.length === 5) out.add(it.raw.readUInt32BE(1)); });
+      }
+    }
+  }
+  return out;
+}
+
 // unchanged round trip of every text stage (used by the tests)
 export function roundTrip(dir) {
   const bad = [];

@@ -49,11 +49,16 @@ export async function loadSources(gamePath) {
   const menu = (res.menuRows || []).map((r) => ({ ...r, src: 'menu' }));
   const ram = (res.ramRows || []).map((r) => ({ ...r, src: 'ram', file: RAM_FILE[r.kind] }));
   const stage = (res.stageRows || []).map((r) => ({ ...r, src: 'stage', file: STAGE_FILE[r.kind] }));
-  const subs = res.subtitleRows.filter((r) => r.translatable);
+  // rows of the "other" groups take no translation of other rows with the same English text (their own only)
+  const hiddenUnits = new Set(res.subtitleUnits.filter((u) => u.hidden).map((u) => u.key));
+  const subs = res.subtitleRows.filter((r) => r.translatable).map((r) => (hiddenUnits.has(r.unit) ? { ...r, noShare: true } : r));
   return { calls: res.calls, units: res.subtitleUnits, stageWidths: res.stageWidths || null, rows: [...codec, ...menu, ...ram, ...stage, ...subs] };
 }
 
 const groupOf = (src, disc) => `${src}:${disc}`;
+// Subtitle copies inside the codec voices: the codec shows RADIO.DAT's text and these were not seen in game
+// (2026-12-04). Kept apart, translatable just in case; the installer writes them only when they fit.
+const OTHER_HINT = 'Codec seslerinin içindeki altyazı kopyaları. Oyunda görünmedikleri test edildi; çevrilirse sığanlar kurulur, sığmayanlar atlanır.';
 
 export function buildGroups(sources) {
   const groups = {};
@@ -68,6 +73,11 @@ export function buildGroups(sources) {
       if (sources.units.some((u) => u.src === src && u.disc === disc)) {
         groups[groupOf(src, disc)] = { title: `${SUB_TITLES[src]} · ${DISC_TITLES[disc]}`, hint: SUB_HINTS[src] };
       }
+    }
+  }
+  for (const disc of ['disc1', 'disc2']) {
+    if (sources.units.some((u) => u.hidden && u.disc === disc)) {
+      groups[groupOf('other', disc)] = { title: `Diğer · ${DISC_TITLES[disc]} Sesli Diyaloglar`, hint: OTHER_HINT };
     }
   }
   return groups;
@@ -139,9 +149,10 @@ export function buildFiles(sources) {
       subtitle: `Codec çağrısı ${c.call} · ${freqLabel(c.freq)} · ${rows.length} satır · komut bloğu ${(c.size / 1024).toFixed(1)} / 64 KB`,
     });
   }
-  for (const src of ['demo', 'vox', 'movie']) {
+  // "other": voiced dialogue of the codec voices (u.hidden), listed apart from the subtitles that show
+  for (const [src, other] of [['demo', false], ['vox', false], ['movie', false], ['vox', true]]) {
     for (const disc of ['disc1', 'disc2']) {
-      const units = sources.units.filter((u) => u.src === src && u.disc === disc && subByUnit.has(u.key));
+      const units = sources.units.filter((u) => u.src === src && u.disc === disc && !!u.hidden === other && subByUnit.has(u.key));
       // demo / movie: one entry per scene; vox: consecutive streams together
       const packs = [];
       for (const u of units) {
@@ -154,9 +165,11 @@ export function buildFiles(sources) {
         const range = first === last ? `#${first.idx}` : `#${first.idx}–${last.idx}`;
         const minRoom = Math.min(...pk.units.map((u) => u.room));
         files.push({
-          id: `${src}:${disc}:${first.idx}`, kind: src, group: groupOf(src, disc), units: pk.units.map((u) => u.key),
+          id: `${other ? 'other' : src}:${disc}:${first.idx}`, kind: src, group: groupOf(other ? 'other' : src, disc), units: pk.units.map((u) => u.key),
           label: `${range} · ${preview(subByUnit.get(first.key)[0].text)}`,
-          subtitle: `${SUB_TITLES[src]} ${range} · ${DISC_TITLES[disc]} · ${pk.lines} satır · boş yer ${pk.units.length > 1 ? 'en az ' : ''}${minRoom} bayt`,
+          subtitle: other
+            ? `Codec sesi altyazısı ${range} · ${DISC_TITLES[disc]} · ${pk.lines} satır · oyunda görünmüyor; sığmazsa kurulumda atlanır`
+            : `${SUB_TITLES[src]} ${range} · ${DISC_TITLES[disc]} · ${pk.lines} satır · boş yer ${pk.units.length > 1 ? 'en az ' : ''}${minRoom} bayt`,
         });
       }
     }
@@ -195,11 +208,12 @@ export function matchTranslations(rows, saved) {
   const own = new Map();
   for (const [id, v] of saved) if (v.tr.trim() && current.get(id) === v.en) own.set(id, v.tr);
   const byEnglish = new Map();
-  for (const r of rows) if (own.has(r.id) && !byEnglish.has(r.text)) byEnglish.set(r.text, { tr: own.get(r.id), from: r.id });
+  const noShare = new Set(rows.filter((r) => r.noShare).map((r) => r.id));
+  for (const r of rows) if (own.has(r.id) && !noShare.has(r.id) && !byEnglish.has(r.text)) byEnglish.set(r.text, { tr: own.get(r.id), from: r.id });
   for (const [id, v] of saved) {
-    if (!own.has(id) && v.tr.trim() && !byEnglish.has(v.en)) byEnglish.set(v.en, { tr: v.tr, from: null });
+    if (!own.has(id) && !noShare.has(id) && v.tr.trim() && !byEnglish.has(v.en)) byEnglish.set(v.en, { tr: v.tr, from: null });
   }
-  return new Map(rows.map((r) => [r.id, own.has(r.id) ? { tr: own.get(r.id), from: null } : byEnglish.get(r.text) || { tr: '', from: null }]));
+  return new Map(rows.map((r) => [r.id, own.has(r.id) ? { tr: own.get(r.id), from: null } : (!noShare.has(r.id) && byEnglish.get(r.text)) || { tr: '', from: null }]));
 }
 
 const idOrder = (a, b) => a.localeCompare(b, 'en', { numeric: true });

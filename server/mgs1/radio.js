@@ -65,8 +65,8 @@ function parseItem(b, o) {
       }
       raw(q, end); p = end; break;
     }
-    case 0x02: { // VOICE: u32 vox, block
-      raw(bs, bs + 4);
+    case 0x02: { // VOICE: u32 BE vox code (stream sector, counted from the start of VOX.DAT), block
+      parts.push({ t: 'voice', bytes: b.subarray(bs, bs + 4) });
       const r = parseBlock(b, bs + 4); parts.push(r.node); p = r.end; break;
     }
     case 0x10: { // IF: value block { FF 12 value block | FF 11 block }* [00]
@@ -124,7 +124,7 @@ export function parseRadio(b) {
 
 function ser(node, out) {
   if (Buffer.isBuffer(node)) { out.push(node); return node.length; }
-  if (node.t === 'text') { out.push(node.bytes); return node.bytes.length; }
+  if (node.t === 'text' || node.t === 'voice') { out.push(node.bytes); return node.bytes.length; }
   if (node.t === 'gstr') {
     if (node.bytes.length > 254) throw new Error('GCL metni çok uzun');
     out.push(Buffer.from([0x07, node.bytes.length + 1]), node.bytes, Buffer.from([0]));
@@ -147,16 +147,23 @@ function ser(node, out) {
 export function buildCall(call) { const out = [call.hdr]; ser(call.block, out); return Buffer.concat(out); }
 
 export function* texts(node) {
-  if (Buffer.isBuffer(node) || node.t === 'gstr') return;
+  if (Buffer.isBuffer(node) || node.t === 'gstr' || node.t === 'voice') return;
   if (node.t === 'text') { yield node; return; }
   for (const c of node.items || node.parts) yield* texts(c);
 }
 
 // Save location names (MEMSAVE) and answer choices (PROMPT) of the codec save screen.
 export function* menuStrings(node) {
-  if (Buffer.isBuffer(node) || node.t === 'text') return;
+  if (Buffer.isBuffer(node) || node.t === 'text' || node.t === 'voice') return;
   if (node.t === 'gstr') { yield node; return; }
   for (const c of node.items || node.parts) yield* menuStrings(c);
+}
+
+// VOICE items: [{ t: 'voice', bytes }] (bytes = u32 BE vox code; replace bytes to point elsewhere)
+export function* voices(node) {
+  if (Buffer.isBuffer(node) || node.t === 'gstr' || node.t === 'text') return;
+  if (node.t === 'voice') { yield node; return; }
+  for (const c of node.items || node.parts) yield* voices(c);
 }
 
 export const spanOf = (start, len) => ((start + len - 1) >> 11) - (start >> 11) + 1;

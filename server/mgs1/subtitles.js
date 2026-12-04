@@ -132,7 +132,7 @@ export function readDiscSubtitles(disc, files, discId, m2Raw = []) {
       if (locked(s)) continue;
       const chunkRoom = Math.min(...blocks.map((b) => JIMAKU_MAX - b.c.size));
       const rows = blocks.flatMap((b) => b.j.entries).filter((e) => e.text.length).map((e, index) => ({ index, text: textOf(e), entry: e }));
-      units.push({ key: `${discId}:${src}:${si}`, src, idx: si, room: Math.min(s.next - s.end, chunkRoom), rows });
+      units.push({ key: `${discId}:${src}:${si}`, src, idx: si, sector: s.start / 2048, room: Math.min(s.next - s.end, chunkRoom), rows });
     }
   }
   const mf = get(SUB_SOURCES.movie.file);
@@ -148,8 +148,11 @@ export function readDiscSubtitles(disc, files, discId, m2Raw = []) {
 // ---- writing ----
 // translations: Map(id -> { en, text }), id = "<unit key>:<row index>".
 // Returns Map(lba -> { data }) of changed sectors, plus counters and the units that did not fit.
-export function buildDiscSubtitles(disc, files, discId, translations, m2Raw = []) {
+// hidden(src, sector): streams whose subtitles the game does not show (see patch.js): their translations are
+// written when they fit and skipped otherwise (counted in `hiddenSkipped`), never an error.
+export function buildDiscSubtitles(disc, files, discId, translations, m2Raw = [], { hidden = () => false } = {}) {
   const writes = new Map(), tooLong = [];
+  let hiddenSkipped = 0;
   let applied = 0, skipped = 0;
   const replaced = new Set(), unknown = new Set();
   const get = (name) => files.find((f) => f.path === name);
@@ -183,6 +186,7 @@ export function buildDiscSubtitles(disc, files, discId, translations, m2Raw = []
     const locked = m2Locked(f, m2Raw);
     for (const { s, si, blocks } of streamSubtitles(buf)) {
       if (locked(s)) continue;
+      const lenient = hidden(src, s.start / 2048);
       const unitKey = `${discId}:${src}:${si}`;
       const all = blocks.flatMap((b) => b.j.entries);
       if (!apply(unitKey, all)) continue;
@@ -195,6 +199,7 @@ export function buildDiscSubtitles(disc, files, discId, translations, m2Raw = []
       parts.push(Buffer.from([0xf0, 0, 0, 0]));
       const ns = Buffer.concat(parts);
       const big = [...newBlocks.values()].find((x) => x.length > JIMAKU_MAX);
+      if ((big || s.start + ns.length > s.next) && lenient) { hiddenSkipped++; continue; }
       if (big || s.start + ns.length > s.next) {
         tooLong.push({ key: unitKey, over: big ? big.length - JIMAKU_MAX : s.start + ns.length - s.next });
         continue;
@@ -221,5 +226,5 @@ export function buildDiscSubtitles(disc, files, discId, translations, m2Raw = []
       }
     });
   }
-  return { writes, applied, skipped, replaced, unknown, tooLong };
+  return { writes, applied, skipped, replaced, unknown, tooLong, hiddenSkipped };
 }

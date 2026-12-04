@@ -11,13 +11,13 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { loadIndex } from './archive.js';
 import { Disc, fixSector, setDirRecord } from './disc.js';
-import { parseRadio, texts, menuStrings, rebuildRadio, findRadioRefs } from './radio.js';
+import { parseRadio, texts, menuStrings, voices, rebuildRadio, findRadioRefs } from './radio.js';
 import { addTurkishGlyphs } from './font.js';
 import { readDiscSubtitles, buildDiscSubtitles, SUB_SOURCES } from './subtitles.js';
 import { readImage, scanRam, ramRows, translateRam, buildImage } from './ramtext.js';
 import { loadM2Patches, buttonCodeMap, itemTextPatch, ramBlocked } from './m2.js';
 import { encodeMdf } from './archive.js';
-import { TEXT_STAGES, stageTable, applyM2, m2DirRanges, stageRows, buildStageTexts, widthTable } from './stagetext.js';
+import { TEXT_STAGES, stageTable, applyM2, m2DirRanges, stageRows, buildStageTexts, widthTable, gclInts } from './stagetext.js';
 
 // M2's patch folder of each English version (see m2.js): the discs are the European ones.
 const M2_FOLDER = { en: '982', us: '981' };
@@ -116,6 +116,17 @@ function radioRows(calls) {
   return rows;
 }
 
+// Voiced dialogue that only codec calls play (RADIO.DAT VOICE codes, not used by any stage script): the
+// game never shows the subtitles of these streams, the codec shows RADIO.DAT's text instead (tested in game,
+// 2026-12-04). The site shows them apart ("Diğer"); their translations are written only when they fit.
+// -> Set of stream sectors (vox codes)
+function codecOnlyVox(radio, stage) {
+  const voiced = new Set();
+  for (const c of parseRadio(radio)) for (const v of voices(c.block)) voiced.add(v.bytes.readUInt32BE(0));
+  const ints = gclInts(stage);
+  return new Set([...voiced].filter((s) => !ints.has(s)));
+}
+
 // Reading all subtitles means scanning ~900 MB, so the result is cached until the game file or the
 // backup changes.
 const subtitleCache = new Map();
@@ -126,10 +137,14 @@ function discSubtitles(p, id, d) {
   if (!subtitleCache.has(key)) {
     for (const k of subtitleCache.keys()) if (k.startsWith(p.bin + '|' + id + '|')) subtitleCache.delete(k);
     const m2Raw = loadM2Patches(p.windata, M2_DISC_FOLDER).disc[DISC_INDEX[id]] || [];
-    const units = readDiscSubtitles(d.pristine, d.pristine.list(), id, m2Raw).map((u) => ({
-      key: u.key, src: u.src, disc: id, idx: u.idx, room: u.room,
-      rows: u.rows.map((r) => ({ id: `${u.key}:${r.index}`, unit: u.key, src: u.src, disc: id, index: r.index, text: r.text, translatable: isTranslatableMgs1(r.text) })),
-    }));
+    const f = gameFiles(d.pristine);
+    const hidden = codecOnlyVox(d.pristine.readFile(f.radio.lba, f.radio.size), d.pristine.readFile(f.stage.lba, f.stage.size));
+    const units = readDiscSubtitles(d.pristine, d.pristine.list(), id, m2Raw)
+      .map((u) => ({
+        key: u.key, src: u.src, disc: id, idx: u.idx, room: u.room,
+        ...(u.src === 'vox' && hidden.has(u.sector) ? { hidden: true } : {}),
+        rows: u.rows.map((r) => ({ id: `${u.key}:${r.index}`, unit: u.key, src: u.src, disc: id, index: r.index, text: r.text, translatable: isTranslatableMgs1(r.text) })),
+      }));
     subtitleCache.set(key, units);
   }
   return subtitleCache.get(key);
@@ -306,6 +321,9 @@ function buildDisc(d, discId, translations, textStages = []) {
     }
   }
   applied += menuDone.size;
+  const m2Raw = loadM2Patches(d.windata, M2_DISC_FOLDER).disc[DISC_INDEX[discId]] || [];
+  const hidden = codecOnlyVox(radio, stage);
+  const subs = buildDiscSubtitles(d.pristine, d.pristine.list(), discId, translations, m2Raw, { hidden: (src, sector) => src === 'vox' && hidden.has(sector) });
   let built;
   try { built = rebuildRadio(calls); } catch (err) {
     if (err.code !== 'CALL_SIZE') throw err;
@@ -342,8 +360,6 @@ function buildDisc(d, discId, translations, textStages = []) {
     const w = writes.get(e.dirLba) || { data: Buffer.from(d.pristine.data(e.dirLba)) };
     setDirRecord(w.data, e.recOff, lba, size); writes.set(e.dirLba, w);
   }
-  const m2Raw = loadM2Patches(d.windata, M2_DISC_FOLDER).disc[DISC_INDEX[discId]] || [];
-  const subs = buildDiscSubtitles(d.pristine, d.pristine.list(), discId, translations, m2Raw);
   for (const [lba, w] of subs.writes) {
     if (writes.has(lba)) throw new Error('İç hata: altyazı ve codec aynı sektörü değiştiriyor (' + lba + ').');
     writes.set(lba, w);
@@ -370,7 +386,11 @@ function sectorFor(d, lba, w) {
   return fixSector(s);
 }
 
-const installedHashOf = (disc, lbas) => sha1(...[...lbas].sort((a, b) => a - b).map((l) => disc.rawCurrent(l)));
+const installedHashOf = (disc, lbas) => {
+  const h = crypto.createHash('sha1'); // one sector at a time: a big patch changes 100 000+ sectors
+  for (const l of [...lbas].sort((a, b) => a - b)) h.update(disc.rawCurrent(l));
+  return h.digest('hex');
+};
 
 export function install(root, translationList, { forceStages = [] } = {}) {
   const p = gamePaths(root);
