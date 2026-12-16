@@ -6,6 +6,7 @@ import DarkMessiahTranslator from './pages/darkmessiah/DarkMessiahTranslator';
 import MetalGearTranslator from './pages/mg/MetalGearTranslator';
 import MetalGearSolidTranslator from './pages/mgs1/MetalGearSolidTranslator';
 import PeaceWalkerTranslator from './pages/mgspw/PeaceWalkerTranslator';
+import GothicTranslator from './pages/gothic/GothicTranslator';
 
 function App() {
   return (
@@ -19,6 +20,7 @@ function App() {
         <Route path="/metalgear" element={<MetalGearTranslator />} />
         <Route path="/metalgearsolid" element={<MetalGearSolidTranslator />} />
         <Route path="/peacewalker" element={<PeaceWalkerTranslator />} />
+        <Route path="/gothic" element={<GothicTranslator />} />
       </Routes>
     </Router>
   );
