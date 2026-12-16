@@ -131,8 +131,11 @@ export const sourceEmptyHint = ({ rootHandle, gameRoot, error }, noFolderHint, l
  *   onOpen(handle) - optional: checks/loads the chosen folder before it is used; return false to reject it
  *   glossarySeed, newFolderGlossaries - see useGlossaries
  *   ai            - useAiSettings() result (editor and automatic translation use it)
+ *   contextFile   - optional { name, build() }: the game's whole English text for the subscription patch
+ *                   (build returns the text, e.g. with contextFileText; may be async). Saved to the Desktop
+ *                   as <name>_<time>.txt by the editor's "Bağlam Dosyası" button.
  */
-export function useGameTranslator({ id, patchTypeKey, patchTypeFolder = true, onOpen, glossarySeed, newFolderGlossaries, ai }) {
+export function useGameTranslator({ id, patchTypeKey, patchTypeFolder = true, onOpen, glossarySeed, newFolderGlossaries, ai, contextFile }) {
   const navigate = useNavigate();
   const [rootHandle, setRootHandle] = useState(null);
   const [stats, setStats] = useState({});
@@ -155,6 +158,8 @@ export function useGameTranslator({ id, patchTypeKey, patchTypeFolder = true, on
   const glossaries = useGlossaries({ seed: glossarySeed, newFolderGlossaries });
   const onOpenRef = useRef(onOpen);
   useEffect(() => { onOpenRef.current = onOpen; });
+  const contextRef = useRef(contextFile);
+  useEffect(() => { contextRef.current = contextFile; });
   const loadGlossaries = glossaries.load;
 
   const openWorkspace = useCallback(async (handle) => {
@@ -218,7 +223,16 @@ export function useGameTranslator({ id, patchTypeKey, patchTypeFolder = true, on
 
   const setFileStats = (fileId, s) => setStats((prev) => ({ ...prev, [fileId]: s }));
 
-  // Props every game passes to DarkMessiahEditor; the page adds file, source/resourceDir, glossary, manual...
+  // Subscription patch: copy the request / paste the answer in the editor (components/shared/ManualTranslateBar.jsx).
+  const manual = patchType === 'manual' ? {
+    scope: id,
+    onSaveContext: contextFile ? async () => {
+      const c = contextRef.current;
+      return saveTextFile(c.name, await c.build());
+    } : null,
+  } : null;
+
+  // Props every game passes to DarkMessiahEditor; the page adds file, source/resourceDir, glossary...
   const editorProps = ai && {
     apiKey: ai.apiKey,
     apiKeys: ai.apiKeys,
@@ -227,6 +241,7 @@ export function useGameTranslator({ id, patchTypeKey, patchTypeFolder = true, on
     fallbackModels: ai.models,
     thinking: ai.thinking,
     onSaveRequest: saveTextFile,
+    manual,
     onOpenGlossary: () => switchView('glossary'),
     onDirtyChange: setDirty,
     targetId: searchTarget,

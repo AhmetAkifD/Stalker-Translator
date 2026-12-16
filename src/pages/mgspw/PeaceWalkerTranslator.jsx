@@ -8,7 +8,6 @@ import { useGamePath } from '../../utils/darkmessiah/useGamePath';
 import * as pwApi from '../../utils/mgspw/gameApi';
 import { PW_FORMAT_RULES, checkPwFormatting } from '../../utils/mgspw/pwText';
 import { GROUPS, loadSources, buildFiles, computeAllStats, computeCopyNumbers, createEditorSource, collectPatch, buildContextText } from '../../utils/mgspw/workspace';
-import { saveTextFile } from '../../utils/commonApi';
 
 const GAME_PATH_OPTIONS = { storageKey: 'mgspwGamePath', api: pwApi };
 const DEFAULT_PROMPT = 'You are translating METAL GEAR SOLID PEACE WALKER (1974, Costa Rica; Snake and Militaires Sans Frontières build Mother Base) from English to Turkish. Use natural, fluent Turkish. Codec and briefing lines are spoken military radio: short, clear sentences; characters address Snake informally ("sen") and Snake is called "Boss" by his men. Keep character names, code names and place names as they are.';
@@ -26,7 +25,9 @@ export default function PeaceWalkerTranslator() {
   const ai = useAiSettings({ promptKey: 'mgspwGeminiPrompt', defaultPrompt: DEFAULT_PROMPT });
   const game = useGamePath(GAME_PATH_OPTIONS);
   const gameRoot = game.validation?.ok ? game.validation.root : null;
-  const t = useGameTranslator({ id: 'mgspw', patchTypeKey: 'mgspwPatchType', glossarySeed: PW_GLOSSARY_SEED, ai });
+  const t = useGameTranslator({ id: 'mgspw', patchTypeKey: 'mgspwPatchType', glossarySeed: PW_GLOSSARY_SEED, ai,
+    contextFile: { name: 'pw_baglam_ingilizce', build: () => buildContextText(sources) },
+  });
   const { trDir, setStats, patchType } = t;
   const src = useGameSources(gameRoot, loadSources);
   const { sources } = src; // { story: rows, items: rows, help: rows }
@@ -82,7 +83,6 @@ export default function PeaceWalkerTranslator() {
           {...t.editorProps}
           file={t.selectedFile}
           source={editorSource}
-          manual={patchType === 'manual' ? { onSaveContext: () => saveTextFile('pw_baglam_ingilizce', buildContextText(sources)) } : null}
           glossary={t.glossaries.all}
           onSaved={(s) => { t.setFileStats(t.selectedFile.id, s); computeCopyNumbers(trDir, sources).then(setCopyNums); }}
         />

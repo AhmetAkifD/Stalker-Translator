@@ -6,7 +6,6 @@ import { useGameTranslator } from '../../hooks/useGameTranslator';
 import { useAiSettings } from '../../hooks/useAiSettings';
 import { useGamePath } from '../../utils/darkmessiah/useGamePath';
 import { resolveResourceDir, loadManifest, computeStats, collectPatchFiles, createDarkMessiahSource, GROUPS, filesForPatchType, buildContextText } from '../../utils/darkmessiah/workspace';
-import { saveTextFile } from '../../utils/commonApi';
 import { DM_FORMAT_RULES } from '../../utils/darkmessiah/valveLocalization';
 
 const DEFAULT_PROMPT = 'You are translating Dark Messiah of Might and Magic, a dark fantasy action RPG, from English to Turkish. Use natural, fluent Turkish that fits a medieval fantasy setting. Keep character and place names (Sareth, Leanna, Xana, Arantir, Phenrig, Menelag, Stonehelm, Ashan) as they are.';
@@ -31,6 +30,7 @@ export default function DarkMessiahTranslator() {
     patchTypeFolder: false,
     glossarySeed: DM_GLOSSARY_SEED,
     ai,
+    contextFile: { name: 'dm_baglam_ingilizce', build: () => buildContextText(resource.resourceDir, files) },
     onOpen: async (handle) => {
       const res = await resolveResourceDir(handle);
       if (!res) {
@@ -81,7 +81,6 @@ export default function DarkMessiahTranslator() {
           {...t.editorProps}
           file={t.selectedFile}
           resourceDir={resource.resourceDir}
-          manual={patchType === 'manual' ? { onSaveContext: async () => saveTextFile('dm_baglam_ingilizce', await buildContextText(resource.resourceDir, files)) } : null}
           glossary={t.glossaries.all}
         />
       )}

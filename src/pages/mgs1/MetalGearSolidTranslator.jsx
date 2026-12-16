@@ -6,7 +6,6 @@ import { useGameTranslator, useGameSources, sourceEmptyHint, mergeGlossaryTerms 
 import { useAiSettings } from '../../hooks/useAiSettings';
 import { MGS1_GLOSSARIES } from '../../utils/mgs1/glossaryTerms';
 import { contextFileText } from '../../utils/patchTypes';
-import { saveTextFile } from '../../utils/commonApi';
 import { useGamePath } from '../../utils/darkmessiah/useGamePath';
 import * as mgs1Api from '../../utils/mgs1/gameApi';
 import { loadSources, buildGroups, buildFiles, computeAllStats, createEditorSource, collectPatch, formatFor, needsMgs1Translation } from '../../utils/mgs1/workspace';
@@ -28,7 +27,12 @@ export default function MetalGearSolidTranslator() {
   const game = useGamePath(GAME_PATH_OPTIONS);
   const gameRoot = game.validation?.ok ? game.validation.root : null;
   // a new working folder also gets the character / item / vehicle glossaries (translations left empty)
-  const t = useGameTranslator({ id: 'mgs1', patchTypeKey: 'mgs1PatchType', glossarySeed: MGS1_GLOSSARY_SEED, newFolderGlossaries: MGS1_GLOSSARIES, ai });
+  const t = useGameTranslator({ id: 'mgs1', patchTypeKey: 'mgs1PatchType', glossarySeed: MGS1_GLOSSARY_SEED, newFolderGlossaries: MGS1_GLOSSARIES, ai,
+    contextFile: {
+      name: 'mgs1_baglam_ingilizce',
+      build: () => contextFileText('METAL GEAR SOLID', [{ title: 'METAL GEAR SOLID', rows: sources.rows.map((r) => ({ text: r.text, group: r.call ?? r.kind ?? r.src })) }]),
+    },
+  });
   const { trDir, setStats, patchType } = t;
   const src = useGameSources(gameRoot, loadSources);
   const { sources } = src; // { calls, rows }
@@ -85,7 +89,6 @@ export default function MetalGearSolidTranslator() {
           {...t.editorProps}
           file={t.selectedFile}
           source={editorSource}
-          manual={patchType === 'manual' ? { onSaveContext: () => saveTextFile('mgs1_baglam_ingilizce', contextFileText('METAL GEAR SOLID', [{ title: 'METAL GEAR SOLID', rows: sources.rows.map((r) => ({ text: r.text, group: r.call ?? r.kind ?? r.src })) }])) } : null}
           glossary={glossary}
         />
       )}

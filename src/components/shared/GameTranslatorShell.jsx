@@ -8,6 +8,7 @@ import SettingsPage from './SettingsPage';
 import AiSettingsSection from './AiSettingsSection';
 import ReopenFolderBanner from './ReopenFolderBanner';
 import AutoTranslatePanel from './AutoTranslatePanel';
+import ManualBatchPanel from './ManualBatchPanel';
 import { PatchTypeBadge } from './PatchTypeSelector';
 import GlossaryEditor from '../GlossaryEditor';
 import DarkMessiahFileBrowser from '../darkmessiah/DarkMessiahFileBrowser';
@@ -55,6 +56,25 @@ export default function GameTranslatorShell({
         {...auto}
       />
     );
+  } else if (viewMode === 'auto' && ready && patchType === 'manual') {
+    content = (
+      <ManualBatchPanel
+        scope={t.editorProps?.manual?.scope}
+        files={files}
+        groups={groups}
+        stats={t.stats}
+        initialFileId={t.selectedFile?.id}
+        openFile={openFile}
+        glossaryFor={() => glossary || t.glossaries.all}
+        onFileSaved={(f, s) => t.setFileStats(f.id, s)}
+        ai={t.ai}
+        accent={accent}
+        promptFor={auto?.promptFor}
+        {...(auto?.glossaryFor ? { glossaryFor: auto.glossaryFor } : {})}
+        {...(auto?.needsTranslation ? { needsTranslation: auto.needsTranslation } : {})}
+        {...(auto?.isTranslatable ? { isTranslatable: auto.isTranslatable } : {})}
+      />
+    );
   } else if (viewMode === 'editor' && t.selectedFile) {
     content = renderEditor();
   }
@@ -73,11 +93,11 @@ export default function GameTranslatorShell({
         <HeaderButton icon={Download} label="Yama" accent={accent} active={viewMode === 'patch' && !settingsOpen} onClick={() => t.toggleView('patch')} />
         <HeaderButton
           icon={Wand2}
-          label="Otomatik"
+          label={patchType === 'manual' ? 'Toplu İstek' : 'Otomatik'}
           accent={accent}
           active={viewMode === 'auto' && !settingsOpen}
-          disabled={!ready || patchType === 'manual'}
-          title={patchType === 'manual' ? 'Otomatik çeviri yalnızca API yamasında çalışır' : ready ? 'Otomatik çeviri' : notReadyHint}
+          disabled={!ready}
+          title={!ready ? notReadyHint : patchType === 'manual' ? 'Birden çok dosya için tek istek kopyala, cevabı tek seferde yapıştır' : 'Otomatik çeviri'}
           onClick={() => t.toggleView('auto')}
         />
         <HeaderButton icon={BookOpen} label={`Sözlük (${count})`} accent={accent} active={viewMode === 'glossary' && !settingsOpen} disabled={!rootHandle} onClick={() => t.toggleView('glossary')} />

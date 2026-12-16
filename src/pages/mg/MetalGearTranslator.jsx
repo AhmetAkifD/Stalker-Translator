@@ -5,7 +5,6 @@ import GameTranslatorShell from '../../components/shared/GameTranslatorShell';
 import { useGameTranslator, useGameSources, sourceEmptyHint, mergeGlossaryTerms } from '../../hooks/useGameTranslator';
 import { useAiSettings } from '../../hooks/useAiSettings';
 import { contextFileText } from '../../utils/patchTypes';
-import { saveTextFile } from '../../utils/commonApi';
 import { useGamePath } from '../../utils/darkmessiah/useGamePath';
 import * as mgApi from '../../utils/mg/gameApi';
 import { MG_FORMAT_RULES, checkMgFormatting } from '../../utils/mg/mgRaw';
@@ -26,7 +25,12 @@ export default function MetalGearTranslator() {
   const ai = useAiSettings({ promptKey: 'mgGeminiPrompt', defaultPrompt: DEFAULT_PROMPT });
   const game = useGamePath(GAME_PATH_OPTIONS);
   const gameRoot = game.validation?.ok ? game.validation.root : null;
-  const t = useGameTranslator({ id: 'metalgear', patchTypeKey: 'mgPatchType', glossarySeed: MG_GLOSSARY_SEED, ai });
+  const t = useGameTranslator({ id: 'metalgear', patchTypeKey: 'mgPatchType', glossarySeed: MG_GLOSSARY_SEED, ai,
+    contextFile: {
+      name: 'mg_baglam_ingilizce',
+      build: () => contextFileText('METAL GEAR & METAL GEAR 2: SOLID SNAKE', [['mg1', 'METAL GEAR'], ['mg2', 'METAL GEAR 2: SOLID SNAKE']].map(([g, title]) => ({ title, rows: (sources[g] || []).map((r) => ({ text: r.text, group: r.section })) }))),
+    },
+  });
   const { trDir, setStats, patchType } = t;
   const src = useGameSources(gameRoot, loadSources);
   const { sources } = src; // { mg1: rows, mg2: rows }
@@ -87,7 +91,6 @@ export default function MetalGearTranslator() {
           {...t.editorProps}
           file={t.selectedFile}
           source={editorSource}
-          manual={patchType === 'manual' ? { onSaveContext: () => saveTextFile('mg_baglam_ingilizce', contextFileText('METAL GEAR & METAL GEAR 2: SOLID SNAKE', [['mg1', 'METAL GEAR'], ['mg2', 'METAL GEAR 2: SOLID SNAKE']].map(([g, title]) => ({ title, rows: (sources[g] || []).map((r) => ({ text: r.text, group: r.section })) })))) } : null}
           glossary={glossaryByGame[t.selectedFile.game]}
         />
       )}
