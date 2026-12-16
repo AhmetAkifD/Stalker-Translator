@@ -1,5 +1,5 @@
 import { useState, useMemo, useRef, useEffect } from 'react';
-import { Plus, Trash2, Save, Search, BookOpen, ArrowDown, ArrowUp, Folder, FileText, Copy } from 'lucide-react';
+import { Plus, Trash2, Save, Search, BookOpen, ArrowDown, ArrowUp, Folder, FileText, Copy, Download } from 'lucide-react';
 
 export default function GlossaryEditor({ 
   directoryHandle,
@@ -10,7 +10,8 @@ export default function GlossaryEditor({
   onRenameGlossary,
   onDeleteGlossary,
   onSaveGlossary,
-  onMoveTerm
+  onMoveTerm,
+  allowImport = false, // "Sözlükten aktar" (used by the METAL GEAR page only)
 }) {
   const containerRef = useRef(null);
 
@@ -102,6 +103,47 @@ export default function GlossaryEditor({
       setSaveStatus("Kayıt hatası!");
       setTimeout(() => setSaveStatus(""), 3000);
     }
+  };
+
+  // Copies translations from another glossary into the open one: for every term whose English text is
+  // the same (ignoring case/spaces) and that is filled in the source, the source's translation and
+  // pronunciation replace this glossary's. Terms are never added or removed. Saved right away.
+  const handleImport = async (sourceName) => {
+    const source = glossariesMap[sourceName] || [];
+    const key = (t) => (t?.original || '').trim().toLowerCase();
+    const bySource = new Map();
+    for (const t of source) {
+      if (key(t) && ((t.translation || '').trim() || (t.pronunciation || '').trim()) && !bySource.has(key(t))) bySource.set(key(t), t);
+    }
+    const hits = terms.filter((t) => bySource.has(key(t)));
+    if (hits.length === 0) {
+      alert(`"${sourceName}" sözlüğünde bu sözlükle aynı İngilizce terimi olan ve çevirisi yazılmış bir terim yok.`);
+      return;
+    }
+    const changed = hits.filter((t) => {
+      const s = bySource.get(key(t));
+      return (t.translation || '') !== (s.translation || '') || (t.pronunciation || '') !== (s.pronunciation || '');
+    });
+    if (changed.length === 0) {
+      alert(`Eşleşen ${hits.length} terim zaten "${sourceName}" ile aynı.`);
+      return;
+    }
+    const preview = changed.slice(0, 15).map((t) => `• ${t.original}: "${t.translation || ''}" → "${bySource.get(key(t)).translation || ''}"`).join('\n');
+    const more = changed.length > 15 ? '\n...' : '';
+    if (!window.confirm(`"${sourceName}" sözlüğünden ${changed.length} terimin çevirisi ve okunuşu bu sözlüğün üzerine yazılacak:\n\n${preview}${more}\n\nDevam edilsin mi? (Sözlük hemen kaydedilir.)`)) return;
+    const next = terms.map((t) => {
+      const s = bySource.get(key(t));
+      return s ? { ...t, translation: s.translation || '', pronunciation: s.pronunciation || '' } : t;
+    });
+    setTerms(next);
+    try {
+      await onSaveGlossary(activeGlossaryName, next);
+      setSaveStatus(`"${sourceName}" sözlüğünden ${changed.length} terim aktarıldı ve kaydedildi.`);
+    } catch (err) {
+      console.error('Import glossary error:', err);
+      setSaveStatus('Kayıt hatası!');
+    }
+    setTimeout(() => setSaveStatus(''), 4000);
   };
 
   if (!directoryHandle) {
@@ -215,6 +257,21 @@ export default function GlossaryEditor({
                 onChange={(e) => setSearchQuery(e.target.value)}
               />
             </div>
+            {allowImport && (
+              <label className="flex items-center gap-1.5 text-sm text-gray-600 shrink-0" title="Başka bir sözlükteki aynı İngilizce terimlerin çevirisini ve okunuşunu bu sözlüğe aktar (üzerine yazar)">
+                <Download size={15} className="text-gray-500" />
+                <select
+                  value=""
+                  onChange={(e) => e.target.value && handleImport(e.target.value)}
+                  className="border border-gray-300 rounded-md px-2 py-1.5 text-sm bg-white focus:ring-blue-500 focus:border-blue-500"
+                >
+                  <option value="" disabled>Sözlükten aktar...</option>
+                  {glossaryNames.filter((n) => n !== activeGlossaryName).map((n) => (
+                    <option key={n} value={n}>{n}</option>
+                  ))}
+                </select>
+              </label>
+            )}
             <button
               onClick={handleSave}
               className="flex items-center gap-2 px-4 py-1.5 bg-blue-600 text-white rounded-md hover:bg-blue-700 transition-colors shadow-sm text-sm font-medium whitespace-nowrap"

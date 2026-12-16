@@ -1,6 +1,7 @@
 // Working folder = the unpacked VPK ("vpk unpacked"). English sources and Turkish outputs both live in
 // <...>/mm/resource: english/*.txt -> turkish/*.txt and mm_itemnames_english.txt -> mm_itemnames_turkish.txt
 import { decodeText, encodeUtf16le, parseLocalization, serializeLocalization, tokenize } from './valveLocalization';
+import { MANUAL_DIR, contextFileText } from '../patchTypes';
 
 const CANDIDATES = [
   ['root', 'mm', 'resource'],
@@ -55,6 +56,31 @@ export async function writeEntries(dir, segs, entries) {
   await w.close();
 }
 
+// Read/write adapter for one translation file, used by the editor and the automatic translator.
+// items = [{ id, key, original, translation }]
+export function createDarkMessiahSource(resourceDir, file) {
+  return {
+    load: async () => {
+      const english = (await readEntries(resourceDir, file.englishSegs)) || [];
+      const turkish = (await readEntries(resourceDir, file.turkishSegs)) || [];
+      const tr = new Map(turkish.map((e) => [e.id, e.value]));
+      return english.map((e) => ({ id: e.id, key: e.key, original: e.value, translation: tr.get(e.id) || '' }));
+    },
+    // Repeated keys are matched by occurrence order, so once one copy is translated every copy is written
+    // (untranslated copies keep the English text) to keep the order intact when the file is reopened.
+    save: async (items) => {
+      const lower = (i) => i.key.toLowerCase();
+      const counts = new Map();
+      for (const i of items) counts.set(lower(i), (counts.get(lower(i)) || 0) + 1);
+      const translatedKeys = new Set(items.filter((i) => i.translation.trim()).map(lower));
+      const entries = items
+        .filter((i) => i.translation.trim() || (counts.get(lower(i)) > 1 && translatedKeys.has(lower(i))))
+        .map((i) => ({ key: i.key, value: i.translation.trim() ? i.translation : i.original }));
+      await writeEntries(resourceDir, file.turkishSegs, entries);
+    },
+  };
+}
+
 function groupOf(name) {
   if (name.startsWith('mm_itemnames')) return 'ui';
   if (name.startsWith('closecaption')) return 'captions';
@@ -107,7 +133,8 @@ export async function loadManifest(resourceDir) {
 }
 
 export async function computeStats(resourceDir, file) {
-  const english = (await readEntries(resourceDir, file.englishSegs)) || [];
+  // Rows with an empty English text have nothing to translate and are not counted.
+  const english = ((await readEntries(resourceDir, file.englishSegs)) || []).filter((e) => e.value.trim() !== '');
   const turkish = (await readEntries(resourceDir, file.turkishSegs)) || [];
   const ids = new Set(english.map((e) => e.id));
   const translated = turkish.filter((e) => ids.has(e.id) && e.value.trim() !== '').length;
@@ -115,12 +142,28 @@ export async function computeStats(resourceDir, file) {
 }
 
 // Files to send to the installer: the Turkish files from the working folder, as raw bytes.
+// The subscription patch keeps its Turkish files under resource/abonelik/ (utils/patchTypes.js): the
+// same manifest with the Turkish paths moved there.
+export const filesForPatchType = (manifest, type) => (type === 'manual'
+  ? manifest.map((f) => ({ ...f, turkishSegs: [MANUAL_DIR, ...f.turkishSegs] }))
+  : manifest);
+
+// Reference file for the Gemini app: every English text of the game, by file.
+export async function buildContextText(resourceDir, files) {
+  const sections = [];
+  for (const f of files) {
+    const entries = (await readEntries(resourceDir, f.englishSegs)) || [];
+    sections.push({ title: f.name, rows: entries.map((e) => ({ text: e.value, group: f.name })) });
+  }
+  return contextFileText('DARK MESSIAH OF MIGHT AND MAGIC', sections);
+}
+
 export async function collectPatchFiles(resourceDir, files) {
   const out = { files: [], itemnames: null };
   for (const f of files) {
     const bytes = await readBytes(resourceDir, f.turkishSegs);
     if (!bytes) continue;
-    if (f.turkishSegs.length === 1) out.itemnames = bytes;
+    if (f.englishSegs.length === 1) out.itemnames = bytes; // mm_itemnames (its Turkish path may be under abonelik/)
     else out.files.push({ name: f.name, bytes });
   }
   return out;
